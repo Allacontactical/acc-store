@@ -5272,5 +5272,23 @@
     "brand": "Huntworth",
     "quantity": "1",
     "availability_status": ""
+  },
+  {
+    "id": "9000000000000293",
+    "title": "Мисливська толстовка BANDED Atchafalaya Pullover — Softshell QWAS, Realtree Legacy, XL",
+    "currency": "UAH",
+    "price": 4990,
+    "category": "Мисливські худі, пуловери, футболкі",
+    "image": "https://banded.com/cdn/shop/files/B1050003_Atchafalaya_Pullover_Legacy_Side.png?v=1721965257&width=800",
+    "images": [
+      "https://banded.com/cdn/shop/files/B1050003_Atchafalaya_Pullover_Legacy_Side.png?v=1721965257&width=800",
+      "https://banded.com/cdn/shop/files/B1050003_Atchafalaya_Pullover_Legacy_Back.png?v=1721965257&width=800"
+    ],
+    "availability": "В наявності",
+    "description": "BANDED Atchafalaya Pullover — тепла мисливська толстовка з капюшоном для полювання на качку та гусака. Зовнішній шар Stealth-Shell захищає від вітру та легкої вологи, а підкладка з коралового флісу забезпечує комфорт у прохолодну погоду.\n\nQWAS — тиха, тепла та водовідштовхувальна тканина. Передня кишеня з флісовою підкладкою, анатомічний капюшон із трьома регулюваннями та регульований низ.\n\nКамуфляж: Realtree Legacy. Розмір: XL. Наявність: 1 шт. Ціна: 4 990 грн.\n\nРекомендуємо доповнити шапкою BANDED Atchafalaya Beanie — 1 380 грн. Разом: 6 370 грн.\n\nОтримати консультацію фахівця.",
+    "description_ru": "BANDED Atchafalaya Pullover — тёплая охотничья толстовка с капюшоном для охоты на утку и гуся. Внешний слой Stealth-Shell защищает от ветра и лёгкой влаги, подкладка из кораллового флиса обеспечивает комфорт в прохладную погоду.\n\nQWAS — тихая, тёплая и водоотталкивающая ткань. Передний карман с флисовой подкладкой, анатомический капюшон с тремя регулировками и регулируемый низ.\n\nКамуфляж: Realtree Legacy. Размер XL. В наличии 1 шт. Цена 4 990 грн.\n\nРекомендуем дополнить шапкой BANDED Atchafalaya Beanie — 1 380 грн. Вместе 6 370 грн.\n\nПолучить консультацию специалиста.",
+    "brand": "BANDED",
+    "quantity": "1",
+    "availability_status": ""
   }
 ]
