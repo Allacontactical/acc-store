@@ -595,6 +595,7 @@
     .cart-panel{width:min(520px,100%);max-height:82vh;overflow:auto;background:#20251d;border:1px solid #6b735d;padding:24px;border-radius:6px}
     .cart-panel h2{margin-top:0}
     .cart-line{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-bottom:1px solid #3b4434;font-size:14px}
+    .cart-product-label{display:flex;align-items:center;gap:10px;min-width:0;flex:1}.cart-product-label span{overflow-wrap:anywhere}.cart-product-photo{width:56px;height:56px;object-fit:contain;flex:none;border-radius:4px}.cart-line>strong{flex:none}
     .cart-close{float:right;border:0;background:none;color:#f4f2eb;font-size:25px;cursor:pointer}
     .cart-empty{color:#b9bdb2}
     @media(max-width:980px){.header-main{grid-template-columns:1fr auto;gap:12px}.header-search{grid-column:1/-1;grid-row:2}.header-tools{gap:9px}.main-nav{justify-content:flex-start;column-gap:18px}}
@@ -1173,7 +1174,7 @@ var result=document.createDocumentFragment();copyChildren(parsed.body,result);re
         allProducts=window.accProducts||allProducts;cartItems.textContent="";
         var q=quantities(),entries=Object.keys(q);
         if(!entries.length){var p=document.createElement("p");p.className="cart-empty";p.textContent="Кошик поки порожній.";cartItems.appendChild(p);document.getElementById("cartCheckout").href="https://t.me/Allacontactical_bot";return;}
-        entries.forEach(function(id){var product=allProducts.find(function(x){return String(x.id)===id;});if(!product)return;var qty=q[id],line=document.createElement("div");line.className="cart-line";var name=document.createElement("span");name.textContent=product.title+" × "+qty;var price=document.createElement("strong");price.textContent=formatCartPrice(product,qty);line.append(name,price);
+        entries.forEach(function(id){var product=allProducts.find(function(x){return String(x.id)===id;});if(!product)return;var qty=q[id],line=document.createElement("div");line.className="cart-line";var name=document.createElement("span");name.textContent=product.title+" × "+qty;var price=document.createElement("strong");price.textContent=formatCartPrice(product,qty);var label=document.createElement("div");label.className="cart-product-label";if(product.image){var photo=document.createElement("img");photo.className="cart-product-photo";photo.alt="";photo.loading="lazy";photo.onerror=function(){photo.remove()};photo.src=product.image;label.appendChild(photo)}label.appendChild(name);line.append(label,price);
           var controls=document.createElement("div");controls.className="cart-line-controls";
           [["−",-1],["+",1],["Видалити",0]].forEach(function(pair){var b=document.createElement("button");b.type="button";b.textContent=pair[0];b.addEventListener("click",function(){var next=cart.filter(function(x){return String(x)!==id});if(pair[1]===1)next.push(id);else if(pair[1]===-1){var removed=false;next=cart.filter(function(x){if(String(x)===id&&!removed){removed=true;return false}return true})}cart=next;persist();counters();renderCart()});controls.appendChild(b)});line.appendChild(controls);cartItems.appendChild(line);
         });
