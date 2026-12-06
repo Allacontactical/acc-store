@@ -7,6 +7,7 @@ on:
       - main
     paths:
       - "src/**"
+      - "checkout-rules.mjs"
       - "worker-assets/**"
       - "admin-site/**"
       - "migrations/**"

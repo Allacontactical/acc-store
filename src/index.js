@@ -1,3 +1,5 @@
+import { createGuestOrder, adminGuestOrders } from "./guest-orders.mjs";
+
 const SITE_ORIGINS = new Set([
   "https://allacontactical.com.ua",
   "https://www.allacontactical.com.ua",
@@ -437,6 +439,10 @@ async function handleAdmin(request, env, url) {
   const user = await adminUser(request, env);
   if (!user) return json({ error: "Forbidden" }, 403);
 
+  if (url.pathname === "/admin/orders" || url.pathname === "/admin/orders/notify") {
+    return adminGuestOrders(request, env, url, json);
+  }
+
   // Safe workflow_dispatch probe. Diagnostic mode is explicitly excluded from product publishing.
   if (url.pathname === "/admin/github-dispatch-check" && request.method === "POST") {
     const token = env.ACC_CONTENTS_TOKEN;
@@ -831,10 +837,14 @@ async function handleCustomerOrder(request, env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === "/webhook" && request.method === "POST") return handleWebhook(request, env);
     if (url.pathname === "/orders" && request.method === "POST") return withCors(await handleCustomerOrder(request, env), request);
+
+    if (url.pathname === "/orders/guest" && request.method === "POST") {
+      return withCors(await createGuestOrder(request, env, ctx, { json, sha256, randomToken, allowedOrigins: SITE_ORIGINS }), request);
+    }
 
     const cors = corsHeaders(request);
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });

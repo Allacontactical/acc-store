@@ -1,0 +1,221 @@
+import {
+  MAX_LINES, MAX_QUANTITY, MAX_SIZE, PRODUCT_ID, normalizePhone, normalizeSize, orderPrice, quantityLimit
+} from "../checkout-rules.mjs";
+
+const DEFAULT_CATALOG = "https://allacontactical.com.ua/products.json";
+const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const ORDER_NUMBER = /^ACC-[0-9A-F]{24}$/;
+const MAX_BODY_BYTES = 24 * 1024;
+const PAGE_SIZE = 25;
+const PAYMENT = "cash_on_delivery";
+const ORDER_STATUSES = new Set(["new", "confirmed", "shipped", "completed", "cancelled"]);
+
+function field(value, length) {
+  if (typeof value !== "string" || /[\p{Cc}\p{Cf}]/u.test(value)) return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 && trimmed.length <= length ? trimmed : null;
+}
+
+export function validateOrder(data) {
+  if (!data || typeof data.request_id !== "string" || !REQUEST_ID.test(data.request_id)) return null;
+  const contact = {
+    first_name: field(data.first_name, 80),
+    last_name: field(data.last_name, 80),
+    phone: normalizePhone(data.phone),
+    city: field(data.city, 120),
+    warehouse: field(data.warehouse, 160)
+  };
+  if (Object.values(contact).some(value => value === null)) return null;
+  if (!Number.isSafeInteger(data.total_cents) || data.total_cents < 1) return null;
+  if (!Array.isArray(data.items) || data.items.length === 0 || data.items.length > MAX_LINES) return null;
+  const items = [], keys = new Set();
+  for (const item of data.items) {
+    if (!item || typeof item.id !== "string" || !PRODUCT_ID.test(item.id)) return null;
+    if (item.size !== "" && !field(item.size, MAX_SIZE)) return null;
+    const size = normalizeSize(item.size);
+    const key = JSON.stringify([item.id, size]);
+    if (keys.has(key) || !Number.isInteger(item.quantity) || item.quantity < 1 || item.quantity > MAX_QUANTITY) return null;
+    keys.add(key);
+    items.push({ id: item.id, size, quantity: item.quantity });
+  }
+  items.sort((a, b) => a.id.localeCompare(b.id) || a.size.localeCompare(b.size, "uk"));
+  return { requestId: data.request_id.toLowerCase(), contact, items, quotedTotal: data.total_cents };
+}
+
+export function priceOrder(items, catalog) {
+  const products = new Map(catalog.map(product => [String(product.id), product]));
+  const quantities = new Map();
+  const lines = [];
+  let total = 0;
+  for (const item of items) {
+    const product = products.get(item.id), price = orderPrice(product);
+    const quantity = (quantities.get(item.id) || 0) + item.quantity;
+    if (price === null || quantity > quantityLimit(product)) return null;
+    quantities.set(item.id, quantity);
+    const subtotal_cents = price * item.quantity;
+    lines.push({ ...item, title: product.title, unit_price_cents: price, subtotal_cents });
+    total += subtotal_cents;
+  }
+  return { lines, total };
+}
+
+async function readOrder(request) {
+  if (!/^application\/json(?:\s*;|$)/i.test(request.headers.get("Content-Type") || "")) return null;
+  const reader = request.body?.getReader();
+  if (!reader) return null;
+  let bytes = 0, body = "";
+  const decoder = new TextDecoder("utf-8", { fatal: true });
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      if (bytes > MAX_BODY_BYTES) {
+        await reader.cancel();
+        return null;
+      }
+      body += decoder.decode(value, { stream: true });
+    }
+    return validateOrder(JSON.parse(body + decoder.decode()));
+  } catch {
+    return null;
+  }
+}
+
+async function notifyOwner(env, orderNumber) {
+  const order = await env.DB.prepare(
+    `UPDATE guest_orders SET notification_status = 'sending', notification_attempt_at = unixepoch()
+     WHERE order_number = ? AND (notification_status IN ('pending', 'failed')
+       OR (notification_status = 'sending' AND notification_attempt_at < unixepoch() - 60))
+     RETURNING order_number, total_cents, notification_attempt_at`
+  ).bind(orderNumber).first();
+  if (!order) return;
+  let sent = false;
+  try {
+    if (env.TELEGRAM_BOT_TOKEN && env.ADMIN_TELEGRAM_ID) {
+      const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(5000),
+        body: JSON.stringify({
+          chat_id: env.ADMIN_TELEGRAM_ID,
+          text: `Нове замовлення ${orderNumber}\nТовари: ${(order.total_cents / 100).toFixed(2)} грн\nОплата при отриманні. Деталі в адмін-панелі ACC.`
+        })
+      });
+      sent = response.ok && (await response.json()).ok === true;
+    }
+  } catch {
+    console.warn("Guest order notification request failed");
+  }
+  await env.DB.prepare(
+    "UPDATE guest_orders SET notification_status = ? WHERE order_number = ? AND notification_attempt_at = ?"
+  ).bind(sent ? "sent" : "failed", orderNumber, order.notification_attempt_at).run();
+}
+
+function queueNotification(ctx, env, number) {
+  const job = notifyOwner(env, number).catch(() => console.warn("Guest order notification state unavailable"));
+  if (ctx?.waitUntil) ctx.waitUntil(job);
+  else return job;
+}
+
+export async function createGuestOrder(request, env, ctx, { json, sha256, randomToken, allowedOrigins }) {
+  const origin = request.headers.get("Origin");
+  if (origin && origin !== new URL(request.url).origin && !allowedOrigins.has(origin)) {
+    return json({ error: "origin_not_allowed" }, 403);
+  }
+  if (!env.DB) return json({ error: "order_unavailable" }, 503);
+  const data = await readOrder(request);
+  if (!data) return json({ error: "invalid_order" }, 400);
+  const hash = await sha256(JSON.stringify([data.contact, data.items, data.quotedTotal]));
+  const completed = (row, status) => row.request_hash === hash
+    ? json({ order_id: row.order_number, total_cents: row.total_cents }, status)
+    : json({ error: "request_conflict" }, 409);
+
+  try {
+    const lookup = env.DB.prepare("SELECT order_number, request_hash, total_cents FROM guest_orders WHERE request_id = ?").bind(data.requestId);
+    const previous = await lookup.first();
+    if (previous) return completed(previous, 200);
+    if (env.GUEST_ORDER_RATE) {
+      const { success } = await env.GUEST_ORDER_RATE.limit({ key: request.headers.get("CF-Connecting-IP") || "guest" });
+      if (!success) return json({ error: "too_many_orders" }, 429);
+    }
+
+    const response = await fetch(env.GUEST_ORDER_CATALOG_URL || DEFAULT_CATALOG, {
+      redirect: "manual", signal: AbortSignal.timeout(6000), headers: { "Cache-Control": "no-cache" }
+    });
+    if (!response.ok) return json({ error: "catalog_unavailable" }, 503);
+    const catalog = await response.json();
+    if (!Array.isArray(catalog)) return json({ error: "catalog_unavailable" }, 503);
+    const quote = priceOrder(data.items, catalog);
+    if (!quote) return json({ error: "item_unavailable" }, 409);
+    if (quote.total !== data.quotedTotal) return json({ error: "price_changed" }, 409);
+
+    const number = "ACC-" + randomToken(12).toUpperCase();
+    const { first_name, last_name, phone, city, warehouse } = data.contact;
+    const row = await env.DB.prepare(
+      `INSERT INTO guest_orders
+        (order_number, request_id, request_hash, first_name, last_name, phone, city, warehouse, payment_method, items_json, total_cents)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(request_id) DO NOTHING
+       RETURNING order_number, request_hash, total_cents`
+    ).bind(number, data.requestId, hash, first_name, last_name, phone, city, warehouse, PAYMENT,
+      JSON.stringify(quote.lines), quote.total).first();
+    if (!row) return completed(await lookup.first(), 200);
+    await queueNotification(ctx, env, number);
+    return completed(row, 201);
+  } catch {
+    console.error("Guest order could not be processed");
+    return json({ error: "order_unavailable" }, 503);
+  }
+}
+
+export async function adminGuestOrders(request, env, url, json) {
+  try {
+    if (request.method === "PATCH" && url.pathname === "/admin/orders") {
+      const number = url.searchParams.get("order");
+      if (!number || !ORDER_NUMBER.test(number)) return json({ error: "Invalid order number" }, 400);
+      let data;
+      try { data = await request.json(); } catch { return json({ error: "Invalid JSON" }, 400); }
+      if (!ORDER_STATUSES.has(data?.status) || !ORDER_STATUSES.has(data?.previous_status)) {
+        return json({ error: "Invalid order status" }, 400);
+      }
+      const changed = await env.DB.prepare(
+        "UPDATE guest_orders SET status = ? WHERE order_number = ? AND status = ? RETURNING status"
+      ).bind(data.status, number, data.previous_status).first();
+      if (changed) return json(changed);
+      const current = await env.DB.prepare("SELECT status FROM guest_orders WHERE order_number = ?").bind(number).first();
+      if (!current) return json({ error: "Order not found" }, 404);
+      if (current.status === data.status) return json(current);
+      return json({ error: "Order status changed. Refresh the list." }, 409);
+    }
+    if (request.method === "POST" && url.pathname === "/admin/orders/notify") {
+      const number = url.searchParams.get("order");
+      if (!number || !ORDER_NUMBER.test(number)) return json({ error: "Invalid order number" }, 400);
+      const order = await env.DB.prepare("SELECT notification_status FROM guest_orders WHERE order_number = ?").bind(number).first();
+      if (!order) return json({ error: "Order not found" }, 404);
+      await notifyOwner(env, number);
+      const result = await env.DB.prepare("SELECT notification_status FROM guest_orders WHERE order_number = ?").bind(number).first();
+      return json(result);
+    }
+    if (request.method === "GET" && url.pathname === "/admin/orders") {
+      const before = url.searchParams.get("before");
+      if (before !== null && (!/^[1-9]\d*$/.test(before) || !Number.isSafeInteger(Number(before)))) {
+        return json({ error: "Invalid page cursor" }, 400);
+      }
+      const { results } = await env.DB.prepare(
+        `SELECT sequence, order_number, first_name, last_name, phone, city, warehouse,
+                payment_method, items_json, total_cents, status, notification_status, created_at
+         FROM guest_orders WHERE sequence < ? ORDER BY sequence DESC LIMIT ?`
+      ).bind(before === null ? Number.MAX_SAFE_INTEGER : Number(before), PAGE_SIZE + 1).all();
+      const page = results.slice(0, PAGE_SIZE);
+      return json({
+        orders: page.map(({ sequence, items_json, ...order }) => ({ ...order, items: JSON.parse(items_json) })),
+        next: results.length > PAGE_SIZE ? page.at(-1).sequence : null
+      });
+    }
+    return json({ error: "Not found" }, 404);
+  } catch {
+    console.error("Guest orders admin operation failed");
+    return json({ error: "Orders unavailable" }, 503);
+  }
+}
