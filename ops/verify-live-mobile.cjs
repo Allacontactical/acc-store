@@ -18,11 +18,12 @@ async function verify() {
       const isGoogleAnalytics = (
         url.hostname === "google-analytics.com" || url.hostname.endsWith(".google-analytics.com")
       ) && ["/collect", "/g/collect", "/j/collect"].includes(url.pathname);
+      const isGoogleTagCollect = url.origin === "https://www.google.com" && url.pathname === "/g/collect";
       const isVercelAnalytics = url.origin === site && [
         "/_vercel/insights/view", "/_vercel/insights/event",
         "/_vercel/speed-insights/vitals"
       ].includes(url.pathname);
-      if (isGoogleAnalytics || isVercelAnalytics) blockedTelemetry++;
+      if (isGoogleAnalytics || isGoogleTagCollect || isVercelAnalytics) blockedTelemetry++;
       else unexpectedWrites.add(route.request().method() + " " + url.origin + url.pathname);
       return route.abort();
     });
