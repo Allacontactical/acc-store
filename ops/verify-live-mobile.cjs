@@ -10,10 +10,20 @@ async function verify() {
   const browser = await chromium.launch({ executablePath: found.stdout.trim(), args: ["--no-sandbox","--disable-features=Translate"] });
   try {
     const context = await browser.newContext({viewport:{width:390,height:844},locale:"en-US",isMobile:true,hasTouch:true});
-    let blockedWrites = 0;
+    const unexpectedWrites = new Set();
+    let blockedTelemetry = 0;
     await context.route("**/*", route => {
       if (["GET","HEAD","OPTIONS"].includes(route.request().method())) return route.continue();
-      blockedWrites++;
+      const url = new URL(route.request().url());
+      const isGoogleAnalytics = (
+        url.hostname === "google-analytics.com" || url.hostname.endsWith(".google-analytics.com")
+      ) && ["/collect", "/g/collect", "/j/collect"].includes(url.pathname);
+      const isVercelAnalytics = url.origin === site && [
+        "/_vercel/insights/view", "/_vercel/insights/event",
+        "/_vercel/speed-insights/vitals"
+      ].includes(url.pathname);
+      if (isGoogleAnalytics || isVercelAnalytics) blockedTelemetry++;
+      else unexpectedWrites.add(route.request().method() + " " + url.origin + url.pathname);
       return route.abort();
     });
     const page = await context.newPage();
@@ -37,7 +47,8 @@ async function verify() {
     assert.equal(await page.evaluate(() => localStorage.getItem("acc_account_session_v1")), null);
     await page.goto(worker + "/admin.html",{waitUntil:"domcontentloaded"});
     await page.locator("#loginBtn").waitFor({state:"visible"});
-    assert.equal(blockedWrites, 0);
+    assert.deepEqual([...unexpectedWrites], [], "Unexpected write attempts were blocked");
+    console.log("Blocked analytics writes: " + blockedTelemetry);
     console.log("Production mobile checkout: catalog, cart, photo, size, quantity and total confirmed. Guest form and admin login displayed. No write request sent.");
   } finally {
     await browser.close();
