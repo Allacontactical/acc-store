@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import fs from "node:fs";
 import test from "node:test";
 
-import worker from "../src/index.js";
+const source = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
+const { default: worker } = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"));
 const route = "https://allacontactical-bot.allacontactical.workers.dev/admin/catalog/visibility";
 const session = "a".repeat(64);
 
