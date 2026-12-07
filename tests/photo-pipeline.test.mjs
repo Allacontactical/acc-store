@@ -6,7 +6,6 @@ import { assignNames } from "../scripts/photo-names.mjs";
 
 // ---- Load the Worker as an ES module inside a vm sandbox (no package.json needed) ----
 const source = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8")
-  .replace(/^import .*?;\n/m, "")
   .replace("export default {", "globalThis.__worker = {");
 
 function loadWorker(fetchImpl) {
