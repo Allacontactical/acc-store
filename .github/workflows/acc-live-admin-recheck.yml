@@ -1,0 +1,35 @@
+name: ACC diagnose live admin response without writes
+on:
+  push:
+    tags: [acc-order-preflight-admin-recheck-f4wua4]
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    if: github.repository == 'Allacontactical/acc-store' && github.ref == 'refs/tags/acc-order-preflight-admin-recheck-f4wua4' && github.event.created && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Inspect admin and checkout HTTP status without writes
+        shell: bash
+        run: |
+          root=https://allacontactical-bot.allacontactical.workers.dev
+          scratch=$(mktemp -d)
+          trap 'rm -rf -- "$scratch"' EXIT
+          for path in /admin.html /admin/me /admin/orders /account.html /checkout.html; do
+            if [ "$path" = /checkout.html ]; then base=https://allacontactical.com.ua; else base=$root; fi
+            code=$(curl -sS --max-time 12 -H 'Cache-Control: no-cache' -D "$scratch/headers" -o "$scratch/body" -w '%{http_code}' "$base$path") || code=000
+            printf 'Live %s HTTP %s\n' "$path" "$code"
+            grep -iE '^(server|content-type|location):' "$scratch/headers" | tr -d '\r' | sed -E 's/[?].*$//' || true
+            if grep -Fq 'Admin page unavailable' "$scratch/body"; then echo 'Worker returned its admin-asset guard error'; fi
+          done
+      - name: Verify the running Worker version and flags
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACC_EXPECTED_VERSION: 39976ce7-6a87-4816-bc99-ebc8110ca3d2
+          ACC_CHECK_CLOSED_FLAGS: "true"
+        run: python3 -I ops/acc-worker-verified.py cloudflare
