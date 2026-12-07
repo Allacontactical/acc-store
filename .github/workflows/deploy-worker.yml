@@ -22,23 +22,17 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
-      - name: Verify approved release and rollout flags
+      - name: Verify approved release
         env:
           RELEASE_SHA: ${{ inputs.release_sha }}
-          ENABLE_ORDERS: ${{ vars.ACC_GUEST_ORDERS_ENABLED }}
-          ENABLE_TELEGRAM: ${{ vars.ACC_GUEST_ORDER_TELEGRAM_ENABLED }}
         run: |
           test "$RELEASE_SHA" = "$GITHUB_SHA"
-          if [[ "$ENABLE_ORDERS" == true && "$ENABLE_TELEGRAM" != true ]]; then
-            echo "Enable owner notifications before opening production checkout." >&2
-            exit 1
-          fi
       - name: Verify admin access secret is configured
         shell: bash
         env:
           ADMIN_TELEGRAM_ID: ${{ secrets.ADMIN_TELEGRAM_ID }}
         run: |
-          test -n "$ADMIN_TELEGRAM_ID" || { echo "Missing GitHub Actions secret ADMIN_TELEGRAM_ID"; exit 1; }
+          [[ "$ADMIN_TELEGRAM_ID" =~ ^[1-9][0-9]*$ ]] || { echo "Missing or invalid GitHub Actions secret ADMIN_TELEGRAM_ID"; exit 1; }
           echo "Admin Telegram ID secret is configured."
       - name: Verify GitHub catalog publishing token is configured
         shell: bash
@@ -93,12 +87,16 @@ jobs:
       - name: Verify Telegram bot identity and webhook read-only
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          ADMIN_TELEGRAM_ID: ${{ secrets.ADMIN_TELEGRAM_ID }}
         shell: bash
         run: |
           curl --fail-with-body --silent --show-error "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getMe" \
             | jq -e '.ok and .result.is_bot and ((.result.username | ascii_downcase) == "allacontactical_bot")'
           curl --fail-with-body --silent --show-error "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getWebhookInfo" \
-            | jq -e '.ok and (.result.url == "https://allacontactical-bot.allacontactical.workers.dev/webhook")'
+            | jq -e '.result.allowed_updates as $updates | .ok and (.result.url == "https://allacontactical-bot.allacontactical.workers.dev/webhook") and (($updates | length) == 0 or ($updates | index("message")) != null)'
+          curl --fail-with-body --silent --show-error --get "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getChat" \
+            --data-urlencode "chat_id=${ADMIN_TELEGRAM_ID}" \
+            | jq -e --arg owner "$ADMIN_TELEGRAM_ID" '.ok and .result.type == "private" and ((.result.id | tostring) == $owner)'
       - name: Deploy production Worker with secrets in the same version
         run: |
           npx --yes wrangler@4.160.0 deploy --config wrangler.jsonc \

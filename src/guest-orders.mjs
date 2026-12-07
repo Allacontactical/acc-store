@@ -5,7 +5,7 @@ import {
 const DEFAULT_CATALOG = "https://allacontactical.com.ua/products.json";
 const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ORDER_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-const ORDER_NUMBER = /^ACC-(?:[0-9A-HJKMNP-TV-Z]{7}|[0-9A-F]{24})$/;
+const ADMIN_ORDER_ID = /^[A-Za-z0-9_-]{1,100}$/;
 const ORDER_NUMBER_ATTEMPTS = 5;
 const MAX_BODY_BYTES = 24 * 1024;
 const PAGE_SIZE = 25;
@@ -191,7 +191,7 @@ export async function adminGuestOrders(request, env, url, json) {
   try {
     if (request.method === "PATCH" && url.pathname === "/admin/orders") {
       const number = url.searchParams.get("order");
-      if (!number || !ORDER_NUMBER.test(number)) return json({ error: "Invalid order number" }, 400);
+      if (!number || !ADMIN_ORDER_ID.test(number)) return json({ error: "Invalid order number" }, 400);
       let data;
       try { data = await request.json(); } catch { return json({ error: "Invalid JSON" }, 400); }
       if (!ORDER_STATUSES.has(data?.status) || !ORDER_STATUSES.has(data?.previous_status)) {
@@ -209,7 +209,7 @@ export async function adminGuestOrders(request, env, url, json) {
     if (request.method === "POST" && url.pathname === "/admin/orders/notify") {
       if (env.GUEST_ORDER_TELEGRAM_ENABLED !== "true") return json({ error: "Notifications paused" }, 503);
       const number = url.searchParams.get("order");
-      if (!number || !ORDER_NUMBER.test(number)) return json({ error: "Invalid order number" }, 400);
+      if (!number || !ADMIN_ORDER_ID.test(number)) return json({ error: "Invalid order number" }, 400);
       const order = await env.DB.prepare("SELECT notification_status FROM guest_orders WHERE order_number = ?").bind(number).first();
       if (!order) return json({ error: "Order not found" }, 404);
       await notifyOwner(env, number);

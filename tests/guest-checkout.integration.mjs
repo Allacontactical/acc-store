@@ -372,6 +372,13 @@ test("only the owner can update order status and concurrent edits cannot overwri
   assert.deepEqual(await (await patch(adminToken, "new", "confirmed")).json(), { status: "confirmed" });
   assert.equal((await patch(adminToken, "new", "cancelled")).status, 409);
   assert.deepEqual(await (await patch(adminToken, "confirmed", "shipped")).json(), { status: "shipped" });
+
+  const migratedId = "ACC-test-1";
+  await db.prepare("UPDATE guest_orders SET order_number = ? WHERE order_number = ?").bind(migratedId, order_id).run();
+  const migrated = await api("/admin/orders?order=" + migratedId, {
+    token: adminToken, method: "PATCH", data: { previous_status: "shipped", status: "completed" }
+  });
+  assert.deepEqual(await migrated.json(), { status: "completed" });
 });
 
 test("admin panel uses a recent owner session and a restrictive browser policy", async () => {
