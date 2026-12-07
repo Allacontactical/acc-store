@@ -1,0 +1,39 @@
+name: ACC live checkout preflight without creating orders
+on:
+  push:
+    tags: [acc-order-preflight-live-f4wua4]
+permissions:
+  contents: read
+jobs:
+  preflight:
+    if: github.repository == 'Allacontactical/acc-store' && github.ref == 'refs/tags/acc-order-preflight-live-f4wua4' && github.event.created && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Match public Vercel assets and verify routing
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD^)" = 9105a877847d95058a817c49b957a759efc2ef6b
+          test "$(git ls-remote --refs https://github.com/Allacontactical/acc-store.git refs/heads/main | cut -f1)" = 9105a877847d95058a817c49b957a759efc2ef6b
+          python3 -I ops/verify-live-acc.py
+      - name: Verify closed Worker, admin isolation, and production D1
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACC_EXPECTED_VERSION: 39976ce7-6a87-4816-bc99-ebc8110ca3d2
+          ACC_CHECK_CLOSED_FLAGS: "true"
+          WRANGLER_SEND_METRICS: "false"
+        shell: bash
+        run: |
+          python3 -I ops/acc-worker-verified.py cloudflare
+          npx --yes wrangler@4.160.0 d1 execute acc-catalog-db --remote --config wrangler.jsonc --json --command 'SELECT sequence, order_number, request_id, notification_status FROM guest_orders LIMIT 0' | jq -e '.[0].success == true' >/dev/null
+          echo 'Production D1 guest-order schema confirmed without reading customer records.'
+      - name: Verify mobile checkout and admin without sending requests that can write
+        shell: bash
+        run: |
+          npm install --prefix "$RUNNER_TEMP/acc-browser" --ignore-scripts --no-audit --no-fund playwright-core@1.58.2
+          ACC_PLAYWRIGHT_PATH="$RUNNER_TEMP/acc-browser/node_modules/playwright-core" node ops/verify-live-mobile.cjs
