@@ -1,0 +1,41 @@
+name: ACC apply approved D1 migration 0007
+on:
+  push:
+    tags: [acc-release-d1-migration-0007]
+permissions:
+  contents: read
+concurrency:
+  group: allacontactical-production-worker
+  cancel-in-progress: false
+jobs:
+  migrate:
+    if: github.repository == 'Allacontactical/acc-store' && github.ref == 'refs/tags/acc-release-d1-migration-0007' && github.event.created && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify journal and apply one additive migration
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          WRANGLER_SEND_METRICS: "false"
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD^)" = e7e2878cda2a5d2f5c4082d0723114ae9aafae90
+          test "$(git ls-remote --refs https://github.com/Allacontactical/acc-store.git refs/heads/main | cut -f1)" = e7e2878cda2a5d2f5c4082d0723114ae9aafae90
+          node -e 'const {d1_databases:[db]}=JSON.parse(require("node:fs").readFileSync("wrangler.jsonc")); if (db.binding!=="DB" || db.database_name!=="acc-catalog-db" || db.database_id!=="506eb009-1462-4ff6-a781-1404e9aecf59") process.exit(1)'
+          test -n "$CLOUDFLARE_API_TOKEN"
+          set -o pipefail
+          wr() { npx --yes wrangler@4.160.0 "$@" --config wrangler.jsonc; }
+          journal() { wr d1 execute acc-catalog-db --remote --json --command 'SELECT name FROM d1_migrations ORDER BY id' | jq -ce '.[0].results | map(.name)'; }
+          before='["0001_telegram_auth.sql","0002_user_carts.sql","0003_admin_import_queue.sql","0004_import_quantity.sql","0005_publication_state.sql","0006_customer_orders.sql"]'
+          test "$(journal)" = "$before"
+          test "$(wr d1 execute acc-catalog-db --remote --json --command "SELECT COUNT(*) AS found FROM sqlite_schema WHERE type='table' AND name='guest_orders'" | jq -re '.[0].results[0].found')" = 0
+          test "$(ls migrations/*.sql | wc -l)" = 7
+          wr d1 migrations apply acc-catalog-db --remote
+          after=$(printf '%s\n' "$before" | jq -c '. + ["0007_guest_orders.sql"]')
+          test "$(journal)" = "$after"
+          wr d1 execute acc-catalog-db --remote --json --command 'SELECT sequence, order_number, request_id, notification_status FROM guest_orders LIMIT 0' | jq -e '.[0].success == true' >/dev/null
+          echo 'Production D1: journal 0001–0007, guest_orders schema confirmed.'
