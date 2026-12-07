@@ -20,6 +20,7 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -87,10 +88,13 @@ jobs:
           NODE
           echo "Prepared the Worker secrets file without printing secret values."
       - name: Deploy production Worker with secrets in the same version
-        run: npx --yes wrangler@4.160.0 deploy --config wrangler.jsonc --secrets-file /tmp/acc-production-secrets.json
+        run: |
+          npx --yes wrangler@4.160.0 deploy --config wrangler.jsonc \
+            --var "GUEST_ORDER_ENABLED:${GUEST_ORDER_ENABLED}" \
+            --secrets-file /tmp/acc-production-secrets.json
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          TELEGRAM_BOT_USERNAME: Allacontactical_bot
+          GUEST_ORDER_ENABLED: ${{ vars.ACC_GUEST_ORDERS_ENABLED == 'true' && 'true' || 'false' }}
       - name: Verify production account redirect
         shell: bash
         run: |

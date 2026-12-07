@@ -5,7 +5,8 @@
   "compatibility_date": "2026-10-16",
   "workers_dev": true,
   "vars": {
-    "TELEGRAM_BOT_USERNAME": "Allacontactical_bot"
+    "TELEGRAM_BOT_USERNAME": "Allacontactical_bot",
+    "GUEST_ORDER_ENABLED": "false"
   },
   "assets": {
     "directory": "./admin-site",

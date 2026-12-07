@@ -4,7 +4,9 @@ import {
 
 const DEFAULT_CATALOG = "https://allacontactical.com.ua/products.json";
 const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
-const ORDER_NUMBER = /^ACC-[0-9A-F]{24}$/;
+const ORDER_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const ORDER_NUMBER = /^ACC-(?:[0-9A-HJKMNP-TV-Z]{7}|[0-9A-F]{24})$/;
+const ORDER_NUMBER_ATTEMPTS = 5;
 const MAX_BODY_BYTES = 24 * 1024;
 const PAGE_SIZE = 25;
 const PAYMENT = "cash_on_delivery";
@@ -96,6 +98,7 @@ async function notifyOwner(env, orderNumber) {
       const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        redirect: "manual",
         signal: AbortSignal.timeout(5000),
         body: JSON.stringify({
           chat_id: env.ADMIN_TELEGRAM_ID,
@@ -135,6 +138,7 @@ export async function createGuestOrder(request, env, ctx, { json, sha256, random
     const lookup = env.DB.prepare("SELECT order_number, request_hash, total_cents FROM guest_orders WHERE request_id = ?").bind(data.requestId);
     const previous = await lookup.first();
     if (previous) return completed(previous, 200);
+    if (env.GUEST_ORDER_ENABLED !== "true") return json({ error: "checkout_paused" }, 503);
     if (env.GUEST_ORDER_RATE) {
       const { success } = await env.GUEST_ORDER_RATE.limit({ key: request.headers.get("CF-Connecting-IP") || "guest" });
       if (!success) return json({ error: "too_many_orders" }, 429);
@@ -150,19 +154,32 @@ export async function createGuestOrder(request, env, ctx, { json, sha256, random
     if (!quote) return json({ error: "item_unavailable" }, 409);
     if (quote.total !== data.quotedTotal) return json({ error: "price_changed" }, 409);
 
-    const number = "ACC-" + randomToken(12).toUpperCase();
     const { first_name, last_name, phone, city, warehouse } = data.contact;
-    const row = await env.DB.prepare(
+    const itemsJSON = JSON.stringify(quote.lines);
+    const insert = env.DB.prepare(
       `INSERT INTO guest_orders
         (order_number, request_id, request_hash, first_name, last_name, phone, city, warehouse, payment_method, items_json, total_cents)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(request_id) DO NOTHING
+       ON CONFLICT DO NOTHING
        RETURNING order_number, request_hash, total_cents`
-    ).bind(number, data.requestId, hash, first_name, last_name, phone, city, warehouse, PAYMENT,
-      JSON.stringify(quote.lines), quote.total).first();
-    if (!row) return completed(await lookup.first(), 200);
-    await queueNotification(ctx, env, number);
-    return completed(row, 201);
+    );
+    for (let attempt = 0; attempt < ORDER_NUMBER_ATTEMPTS; attempt++) {
+      // Each random byte supplies five uniformly distributed bits for one printed character.
+      const suffix = randomToken(7).match(/../g).map(byte => ORDER_ALPHABET[parseInt(byte, 16) & 31]).join("");
+      const number = "ACC-" + suffix;
+      const row = await insert.bind(number, data.requestId, hash, first_name, last_name, phone, city, warehouse,
+        PAYMENT, itemsJSON, quote.total).first();
+      if (row) {
+        await queueNotification(ctx, env, number);
+        return completed(row, 201);
+      }
+
+      // A simultaneous retry already owns its request ID. Otherwise only the public number collided.
+      const existing = await lookup.first();
+      if (existing) return completed(existing, 200);
+    }
+    console.error("Guest order number could not be allocated");
+    return json({ error: "order_unavailable" }, 503);
   } catch {
     console.error("Guest order could not be processed");
     return json({ error: "order_unavailable" }, 503);

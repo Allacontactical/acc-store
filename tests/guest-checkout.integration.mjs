@@ -7,6 +7,8 @@ import { extname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
+import worker from "../src/index.js";
+import { createGuestOrder } from "../src/guest-orders.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const require = process.env.ACC_TEST_MODULES
@@ -27,7 +29,7 @@ const catalog = [
 }));
 
 let mf, db, server, origin, browser;
-let telegramAvailable = true, telegramAttempts = [], unexpectedEgress = [];
+let telegramMode = "ok", telegramAttempts = [], unexpectedEgress = [];
 const forwardPaths = new Set(["/orders/guest", "/admin/orders", "/admin/orders/notify", "/admin/me",
   "/admin/import/batches", "/account/me", "/account/cart", "/admin.html"]);
 const mime = {
@@ -83,7 +85,7 @@ before(async () => {
       })),
       d1Databases: { DB: "acc-guest-in-memory" },
       bindings: {
-        GUEST_ORDER_CATALOG_URL: catalogURL, TELEGRAM_BOT_TOKEN: "fake-test-only", ADMIN_TELEGRAM_ID: "99001"
+        GUEST_ORDER_ENABLED: "true", GUEST_ORDER_CATALOG_URL: catalogURL, TELEGRAM_BOT_TOKEN: "fake-test-only", ADMIN_TELEGRAM_ID: "99001"
       },
       serviceBindings: {
         ASSETS: async () => new Response((await readFile(join(root, "admin-site/admin.html"), "utf8"))
@@ -93,7 +95,10 @@ before(async () => {
         if (request.url === catalogURL) return Response.json(catalog);
         if (request.url === telegramURL) {
           telegramAttempts.push(await request.json());
-          return Response.json({ ok: telegramAvailable }, { status: telegramAvailable ? 200 : 502 });
+          if (telegramMode === "delayed") await delay(160);
+          if (telegramMode === "timeout") await delay(5200);
+          return Response.json({ ok: !["error", "api_error"].includes(telegramMode) },
+            { status: telegramMode === "error" ? 502 : 200 });
         }
         unexpectedEgress.push(new URL(request.url).origin);
         return new Response(null, { status: 502 });
@@ -106,6 +111,10 @@ before(async () => {
     const statements = (await readFile(join(root, "migrations", name), "utf8"))
       .replace(/^\s*--.*$/gm, "").split(";").map(sql => sql.trim()).filter(Boolean);
     for (const sql of statements) await db.prepare(sql).run();
+    if (name === "0006_customer_orders.sql") {
+      await db.prepare("INSERT INTO customer_orders (id, name, phone, product, city) VALUES (?, ?, ?, ?, ?)")
+        .bind("old-test-inquiry", "Тест", "0500000000", "Старий запит", "Київ").run();
+    }
   }
   for (const [token, id] of [[adminToken, "99001"], [customerToken, "99002"]]) {
     const user = await db.prepare("INSERT INTO users(telegram_user_id) VALUES (?) RETURNING id").bind(id).first();
@@ -164,7 +173,7 @@ test("D1 saves server-priced COD order and notifies the owner without contact da
   const response = await submit(payload({ items: [{ id: "2901739399", size: " xl ", quantity: 2 }], total_cents: 250100 }));
   assert.equal(response.status, 201, await response.clone().text());
   const { order_id, total_cents } = await response.json();
-  assert.match(order_id, /^ACC-[0-9A-F]{24}$/);
+  assert.match(order_id, /^ACC-[0-9A-HJKMNP-TV-Z]{7}$/);
   assert.equal(total_cents, 250100);
   await until(async () => await orderStatus(order_id) === "sent");
   const order = await db.prepare("SELECT * FROM guest_orders WHERE order_number = ?").bind(order_id).first();
@@ -191,6 +200,66 @@ test("concurrent identical submissions save and notify once, altered replay conf
   assert.equal(telegramAttempts.filter(item => item.text.includes(number)).length, 1);
 });
 
+test("a forced short-number collision retries atomically and exhaustion saves nothing", async t => {
+  const first = await submit(payload());
+  const { order_id: existing } = await first.json();
+  await until(async () => await orderStatus(existing) === "sent");
+  const alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+  const bytesOf = number => [...number.slice(4)].map(ch => alphabet.indexOf(ch).toString(16).padStart(2, "0")).join("");
+  const available = ["ACC-7654321", "ACC-1234567"].find(number => number !== existing);
+  const numbers = [existing, available];
+  const env = { DB: db, GUEST_ORDER_ENABLED: "true", GUEST_ORDER_CATALOG_URL: catalogURL };
+  t.mock.method(globalThis, "fetch", async url => {
+    assert.equal(url, catalogURL);
+    return Response.json(catalog);
+  });
+  const request = data => new Request(origin + "/orders/guest", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data)
+  });
+  const deps = {
+    json: (data, status) => Response.json(data, { status }),
+    sha256: value => createHash("sha256").update(value).digest("hex"),
+    allowedOrigins: new Set(),
+    randomToken: length => { assert.equal(length, 7); return bytesOf(numbers.shift()); }
+  };
+  const recovered = await createGuestOrder(request(payload()), env, null, deps);
+  assert.equal(recovered.status, 201);
+  assert.equal((await recovered.json()).order_id, available);
+  assert.equal(numbers.length, 0);
+
+  const exhausted = payload();
+  let attempts = 0;
+  const unavailable = await createGuestOrder(request(exhausted), env, null, {
+    ...deps, randomToken: () => { attempts++; return bytesOf(existing); }
+  });
+  assert.equal(unavailable.status, 503);
+  assert.equal(attempts, 5);
+  assert.equal(await db.prepare("SELECT order_number FROM guest_orders WHERE request_id = ?").bind(exhausted.request_id).first(), null);
+});
+
+test("rollout gate pauses new orders but preserves old numbers, admin access and existing requests", async () => {
+  const data = payload();
+  const response = await submit(data);
+  const { order_id } = await response.json();
+  await until(async () => await orderStatus(order_id) === "sent");
+  const legacy = "ACC-" + "AB12".repeat(6);
+  await db.prepare("UPDATE guest_orders SET order_number = ? WHERE order_number = ?").bind(legacy, order_id).run();
+  const paused = { DB: db, ADMIN_TELEGRAM_ID: "99001" };
+  const send = (path, method, body, token) => worker.fetch(new Request(origin + path, {
+    method, headers: { "Content-Type": "application/json", ...headers(token) }, body: body && JSON.stringify(body)
+  }), paused);
+  const blocked = await send("/orders/guest", "POST", payload());
+  assert.equal(blocked.status, 503);
+  assert.deepEqual(await blocked.json(), { error: "checkout_paused" });
+  assert.equal((await (await send("/orders/guest", "POST", data)).json()).order_id, legacy);
+  const status = await send("/admin/orders?order=" + legacy, "PATCH", { previous_status: "new", status: "confirmed" }, adminToken);
+  assert.deepEqual(await status.json(), { status: "confirmed" });
+  const notification = await send("/admin/orders/notify?order=" + legacy, "POST", null, adminToken);
+  assert.deepEqual(await notification.json(), { notification_status: "sent" });
+  const oldInquiry = await db.prepare("SELECT product FROM customer_orders WHERE id = ?").bind("old-test-inquiry").first();
+  assert.equal(oldInquiry.product, "Старий запит");
+});
+
 test("rejects altered quotes, hidden products, excessive quantities, bad contacts and unknown origins", async () => {
   const start = await db.prepare("SELECT COUNT(*) AS count FROM guest_orders").first();
   for (const [overrides, status, error, requestHeaders] of [
@@ -214,7 +283,7 @@ test("rejects altered quotes, hidden products, excessive quantities, bad contact
 });
 
 test("order survives Telegram failure and only the owner can retry or read orders", async () => {
-  telegramAvailable = false;
+  telegramMode = "error";
   try {
     const response = await submit(payload());
     assert.equal(response.status, 201);
@@ -224,7 +293,7 @@ test("order survives Telegram failure and only the owner can retry or read order
       assert.equal((await api("/admin/orders", { token })).status, 403);
       assert.equal((await api("/admin/orders/notify?order=" + order_id, { token, method: "POST" })).status, 403);
     }
-    telegramAvailable = true;
+    telegramMode = "ok";
     const retried = await api("/admin/orders/notify?order=" + order_id, { token: adminToken, method: "POST" });
     assert.deepEqual(await retried.json(), { notification_status: "sent" });
     const listed = await api("/admin/orders", { token: adminToken });
@@ -235,7 +304,48 @@ test("order survives Telegram failure and only the owner can retry or read order
     assert.equal(body.orders[0].request_id, undefined);
     assert.equal((await api("/admin/orders?before=-1", { token: adminToken })).status, 400);
   } finally {
-    telegramAvailable = true;
+    telegramMode = "ok";
+  }
+});
+
+test("Telegram HTTP 200 with ok:false fails, and simultaneous retries recover a stale claim once", async () => {
+  telegramMode = "api_error";
+  try {
+    const response = await submit(payload());
+    const { order_id } = await response.json();
+    assert.equal(response.status, 201);
+    await until(async () => await orderStatus(order_id) === "failed");
+    await db.prepare("UPDATE guest_orders SET notification_status = 'sending', notification_attempt_at = unixepoch() - 61 WHERE order_number = ?")
+      .bind(order_id).run();
+    const retry = () => api("/admin/orders/notify?order=" + order_id, { token: adminToken, method: "POST" });
+    telegramMode = "delayed";
+    const replies = await Promise.all([retry(), retry()]);
+    assert.deepEqual(replies.map(reply => reply.status), [200, 200]);
+    await until(async () => await orderStatus(order_id) === "sent");
+    assert.equal(telegramAttempts.filter(attempt => attempt.text.includes(order_id)).length, 2);
+    assert.deepEqual(await (await retry()).json(), { notification_status: "sent" });
+    assert.equal(telegramAttempts.filter(attempt => attempt.text.includes(order_id)).length, 2);
+  } finally {
+    telegramMode = "ok";
+  }
+});
+
+test("Telegram timeout marks the notification failed without losing the saved order", async () => {
+  telegramMode = "timeout";
+  try {
+    const response = await submit(payload());
+    assert.equal(response.status, 201);
+    const { order_id } = await response.json();
+    assert.ok(await db.prepare("SELECT order_number FROM guest_orders WHERE order_number = ?").bind(order_id).first());
+    let status;
+    for (let attempt = 0; attempt < 65; attempt++) {
+      status = await orderStatus(order_id);
+      if (status === "failed") break;
+      await delay(100);
+    }
+    assert.equal(status, "failed");
+  } finally {
+    telegramMode = "ok";
   }
 });
 
@@ -256,7 +366,7 @@ test("rate limit rejects new orders and leaves confirmed retries readable", asyn
     name: "rate-limit", compatibilityDate: "2026-10-16", modulesRoot: root,
     modules: ["src/index.js", "src/guest-orders.mjs", "checkout-rules.mjs"].map(path => ({ type: "ESModule", path: join(root, path) })),
     d1Databases: { DB: "acc-rate-limit-test" },
-    bindings: { GUEST_ORDER_CATALOG_URL: catalogURL },
+    bindings: { GUEST_ORDER_ENABLED: "true", GUEST_ORDER_CATALOG_URL: catalogURL },
     ratelimits: { GUEST_ORDER_RATE: { namespace_id: "1001", simple: { limit: 1, period: 60 } } },
     outboundService: request => {
       assert.equal(request.url, catalogURL);
@@ -353,8 +463,8 @@ test("mobile 390px: home, category and catalog share the cart through guest chec
   const confirmed = await replay;
   assert.equal(confirmed.status(), 200);
   assert.equal(confirmed.request().postDataJSON().request_id, firstId);
-  await text(page, "#checkout-status", /ACC-[0-9A-F]{24}/);
-  const number = (await page.locator("#checkout-status").textContent()).match(/ACC-[0-9A-F]{24}/)[0];
+  await text(page, "#checkout-status", /ACC-[0-9A-HJKMNP-TV-Z]{7}/);
+  const number = (await page.locator("#checkout-status").textContent()).match(/ACC-[0-9A-HJKMNP-TV-Z]{7}/)[0];
   await text(page, "#checkout-items", /Кошик порожній/);
   const row = await db.prepare("SELECT items_json FROM guest_orders WHERE order_number = ?").bind(number).first();
   assert.equal(JSON.parse(row.items_json)[0].size, "L");
