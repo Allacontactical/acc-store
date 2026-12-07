@@ -85,6 +85,7 @@ async function readOrder(request) {
 }
 
 async function notifyOwner(env, orderNumber) {
+  if (env.GUEST_ORDER_TELEGRAM_ENABLED !== "true") return;
   const order = await env.DB.prepare(
     `UPDATE guest_orders SET notification_status = 'sending', notification_attempt_at = unixepoch()
      WHERE order_number = ? AND (notification_status IN ('pending', 'failed')
@@ -206,6 +207,7 @@ export async function adminGuestOrders(request, env, url, json) {
       return json({ error: "Order status changed. Refresh the list." }, 409);
     }
     if (request.method === "POST" && url.pathname === "/admin/orders/notify") {
+      if (env.GUEST_ORDER_TELEGRAM_ENABLED !== "true") return json({ error: "Notifications paused" }, 503);
       const number = url.searchParams.get("order");
       if (!number || !ORDER_NUMBER.test(number)) return json({ error: "Invalid order number" }, 400);
       const order = await env.DB.prepare("SELECT notification_status FROM guest_orders WHERE order_number = ?").bind(number).first();

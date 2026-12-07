@@ -6,7 +6,8 @@
   "workers_dev": true,
   "vars": {
     "TELEGRAM_BOT_USERNAME": "Allacontactical_bot",
-    "GUEST_ORDER_ENABLED": "false"
+    "GUEST_ORDER_ENABLED": "false",
+    "GUEST_ORDER_TELEGRAM_ENABLED": "false"
   },
   "assets": {
     "directory": "./admin-site",

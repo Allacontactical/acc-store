@@ -31,7 +31,7 @@ const catalog = [
 let mf, db, server, origin, browser;
 let telegramMode = "ok", telegramAttempts = [], unexpectedEgress = [];
 const forwardPaths = new Set(["/orders/guest", "/admin/orders", "/admin/orders/notify", "/admin/me",
-  "/admin/import/batches", "/account/me", "/account/cart", "/admin.html"]);
+  "/admin/import/batches", "/account/me", "/account/cart", "/admin.html", "/xlsx-reader.js"]);
 const mime = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript",
   ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".jpg": "image/jpeg"
@@ -85,11 +85,16 @@ before(async () => {
       })),
       d1Databases: { DB: "acc-guest-in-memory" },
       bindings: {
-        GUEST_ORDER_ENABLED: "true", GUEST_ORDER_CATALOG_URL: catalogURL, TELEGRAM_BOT_TOKEN: "fake-test-only", ADMIN_TELEGRAM_ID: "99001"
+        GUEST_ORDER_ENABLED: "true", GUEST_ORDER_TELEGRAM_ENABLED: "true",
+        GUEST_ORDER_CATALOG_URL: catalogURL, TELEGRAM_BOT_TOKEN: "fake-test-only", ADMIN_TELEGRAM_ID: "99001"
       },
       serviceBindings: {
-        ASSETS: async () => new Response((await readFile(join(root, "admin-site/admin.html"), "utf8"))
-          .replace("API=location.origin;", 'API=location.origin + "/_api";'), { headers: { "Content-Type": mime[".html"] } })
+        ASSETS: async request => {
+          const path = new URL(request.url).pathname;
+          const content = await readFile(join(root, "admin-site", path), "utf8");
+          return new Response(content.replace("API=location.origin;", 'API=location.origin + "/_api";'),
+            { headers: { "Content-Type": mime[extname(path)] } });
+        }
       },
       outboundService: async request => {
         if (request.url === catalogURL) return Response.json(catalog);
@@ -152,7 +157,9 @@ before(async () => {
         const content = await readFile(join(root, path));
         result = new Response(content, { headers: { "Content-Type": mime[extname(path)] } });
       }
-      response.writeHead(result.status, { ...Object.fromEntries(result.headers), "Content-Security-Policy": livePolicy });
+      const responseHeaders = Object.fromEntries(result.headers);
+      responseHeaders["content-security-policy"] ??= livePolicy;
+      response.writeHead(result.status, responseHeaders);
       response.end(Buffer.from(await result.arrayBuffer()));
     } catch {
       response.writeHead(404).end();
@@ -208,7 +215,7 @@ test("a forced short-number collision retries atomically and exhaustion saves no
   const bytesOf = number => [...number.slice(4)].map(ch => alphabet.indexOf(ch).toString(16).padStart(2, "0")).join("");
   const available = ["ACC-7654321", "ACC-1234567"].find(number => number !== existing);
   const numbers = [existing, available];
-  const env = { DB: db, GUEST_ORDER_ENABLED: "true", GUEST_ORDER_CATALOG_URL: catalogURL };
+  const env = { DB: db, ADMIN_TELEGRAM_ID: "99001", GUEST_ORDER_ENABLED: "true", GUEST_ORDER_CATALOG_URL: catalogURL };
   t.mock.method(globalThis, "fetch", async url => {
     assert.equal(url, catalogURL);
     return Response.json(catalog);
@@ -225,6 +232,12 @@ test("a forced short-number collision retries atomically and exhaustion saves no
   const recovered = await createGuestOrder(request(payload()), env, null, deps);
   assert.equal(recovered.status, 201);
   assert.equal((await recovered.json()).order_id, available);
+  assert.equal(await orderStatus(available), "pending");
+  const pausedNotify = await worker.fetch(new Request(origin + "/admin/orders/notify?order=" + available, {
+    method: "POST", headers: headers(adminToken)
+  }), env);
+  assert.equal(pausedNotify.status, 503);
+  assert.equal(await orderStatus(available), "pending");
   assert.equal(numbers.length, 0);
 
   const exhausted = payload();
@@ -244,7 +257,7 @@ test("rollout gate pauses new orders but preserves old numbers, admin access and
   await until(async () => await orderStatus(order_id) === "sent");
   const legacy = "ACC-" + "AB12".repeat(6);
   await db.prepare("UPDATE guest_orders SET order_number = ? WHERE order_number = ?").bind(legacy, order_id).run();
-  const paused = { DB: db, ADMIN_TELEGRAM_ID: "99001" };
+  const paused = { DB: db, ADMIN_TELEGRAM_ID: "99001", GUEST_ORDER_TELEGRAM_ENABLED: "true" };
   const send = (path, method, body, token) => worker.fetch(new Request(origin + path, {
     method, headers: { "Content-Type": "application/json", ...headers(token) }, body: body && JSON.stringify(body)
   }), paused);
@@ -361,6 +374,35 @@ test("only the owner can update order status and concurrent edits cannot overwri
   assert.deepEqual(await (await patch(adminToken, "confirmed", "shipped")).json(), { status: "shipped" });
 });
 
+test("admin panel uses a recent owner session and a restrictive browser policy", async () => {
+  const owner = await api("/admin/me", { token: adminToken });
+  assert.equal(owner.status, 200);
+  assert.equal(owner.headers.get("Cache-Control"), "no-store");
+  assert.equal((await api("/admin/me", { token: adminToken, requestHeaders: { Origin: "https://allacontactical.com.ua" } })).status, 403);
+  assert.equal((await api("/admin/me", { token: customerToken })).status, 403);
+
+  const hash = createHash("sha256").update(adminToken).digest("hex");
+  const session = await db.prepare("SELECT created_at FROM sessions WHERE token_hash = ?").bind(hash).first();
+  try {
+    await db.prepare("UPDATE sessions SET created_at = ? WHERE token_hash = ?").bind("2020-01-01T00:00:00.000Z", hash).run();
+    assert.equal((await api("/admin/me", { token: adminToken })).status, 403);
+    assert.equal((await api("/account/me", { token: adminToken })).status, 200);
+  } finally {
+    await db.prepare("UPDATE sessions SET created_at = ? WHERE token_hash = ?").bind(session.created_at, hash).run();
+  }
+
+  const page = await api("/admin.html");
+  const policy = page.headers.get("Content-Security-Policy");
+  assert.equal(page.headers.get("X-Frame-Options"), "DENY");
+  assert.equal(page.headers.get("Cache-Control"), "no-store");
+  assert.match(policy, /script-src 'sha256-[^']+'/);
+  assert.match(policy, /frame-ancestors 'none'/);
+  assert.match(policy, /worker-src 'self'/);
+  assert.equal(policy.includes("cdn.sheetjs.com"), false);
+  const reader = await api("/xlsx-reader.js");
+  assert.match(reader.headers.get("Content-Security-Policy"), /default-src 'none'.*xlsx-0\.20\.3/);
+});
+
 test("rate limit rejects new orders and leaves confirmed retries readable", async () => {
   const simulation = new Miniflare(convertV4MiniflareOptions({ workers: [{
     name: "rate-limit", compatibilityDate: "2026-10-16", modulesRoot: root,
@@ -393,8 +435,8 @@ test("rate limit rejects new orders and leaves confirmed retries readable", asyn
 
 async function mobile(t, width, height) {
   browser ??= await chromium.launch({ executablePath: process.env.ACC_CHROMIUM || "/usr/bin/chromium",
-    headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage"] });
-  const context = await browser.newContext({ viewport: { width, height }, isMobile: true, hasTouch: true });
+    headless: true, args: ["--no-sandbox", "--disable-dev-shm-usage", "--disable-features=Translate"] });
+  const context = await browser.newContext({ viewport: { width, height }, locale: "en-US", isMobile: true, hasTouch: true });
   t.after(() => context.close());
   await context.route("**/*", route => route.request().url().startsWith(origin + "/") ? route.continue() : route.abort());
   const page = await context.newPage();
@@ -414,18 +456,32 @@ async function noOverflow(page) {
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
 }
 
+async function checkUkrainianCart(page) {
+  assert.equal(await page.locator("html").getAttribute("lang"), "uk");
+  assert.equal(await page.locator('meta[name="google"]').getAttribute("content"), "notranslate");
+  const icon = page.locator('header a[href="./checkout.html"] .acc-cart-icon');
+  await icon.waitFor({ state: "visible" });
+  await page.waitForFunction(() => document.querySelector(".acc-cart-icon")?.naturalWidth > 0);
+  assert.match(await icon.locator("..").textContent(), /Кошик/);
+}
+
 test("mobile 390px: home, category and catalog share the cart through guest checkout", async t => {
   const page = await mobile(t, 390, 844);
   await page.goto(origin + "/index.html");
+  await checkUkrainianCart(page);
   await page.locator('[data-acc-add="2901739399"]').click();
   await text(page, "[data-acc-count]", /^1$/);
   await page.goto(origin + "/hunting-headwear.html");
+  await checkUkrainianCart(page);
   await page.locator('[data-acc-add="102"]').click();
   await text(page, "[data-acc-count]", /^2$/);
   await page.goto(origin + "/catalog.html");
+  await checkUkrainianCart(page);
   await page.locator('[data-acc-add="2901739399"]').click();
   await text(page, "[data-acc-count]", /^3$/);
   await page.locator('header a[href="./checkout.html"]').click();
+  assert.equal(await page.locator("html").getAttribute("translate"), "no");
+  assert.equal(await page.getByRole("heading", { name: "Кошик", exact: true }).isVisible(), true);
   await page.locator(".checkout-row").nth(1).waitFor();
   assert.equal(await page.locator(".checkout-row").count(), 2);
   await noOverflow(page);

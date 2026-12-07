@@ -7,6 +7,8 @@ on:
     paths:
       - "src/**"
       - "products.json"
+      - "vercel.json"
+      - "scripts/build-storefront.mjs"
       - "hunting-headwear.html"
       - "tactical-gear.html"
       - "hunting-clothing.html"
@@ -43,8 +45,9 @@ jobs:
           db.executescript(pathlib.Path("migrations/0002_user_carts.sql").read_text())
           db.execute("INSERT INTO users (telegram_user_id) VALUES (?)", ("smoke-test",))
           db.commit()
-          for name in ["0003_admin_import_queue.sql", "0004_import_quantity.sql", "0005_publication_state.sql"]:
-              db.executescript(pathlib.Path("migrations/" + name).read_text())
+          for path in sorted(pathlib.Path("migrations").glob("*.sql"))[2:]:
+              db.executescript(path.read_text())
+          db.execute("SELECT order_number, request_id, notification_status FROM guest_orders LIMIT 0")
           columns = {row[1] for row in db.execute("PRAGMA table_info(import_items)")}
           required = {"quantity", "is_published", "public_product_id", "publish_status", "publish_commit_sha"}
           missing = required - columns
@@ -67,6 +70,8 @@ jobs:
           new Function(scripts[0]);
           console.log('Admin JavaScript syntax OK');
           NODE
+      - name: Build the Vercel storefront
+        run: node scripts/build-storefront.mjs
       - name: Validate Wrangler configuration
         run: node -e "JSON.parse(require('node:fs').readFileSync('wrangler.jsonc', 'utf8')); console.log('Wrangler JSON OK')"
       - name: Cloudflare Worker dry run
