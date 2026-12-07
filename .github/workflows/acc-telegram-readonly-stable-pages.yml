@@ -1,0 +1,27 @@
+name: ACC recheck Telegram transport and public DNS
+on:
+  push:
+    tags: [acc-telegram-readonly-stable-pages]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'Allacontactical/acc-store' && github.ref == 'refs/tags/acc-telegram-readonly-stable-pages' && github.event.created
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Report current public IPv4 route
+        run: getent ahostsv4 allacontactical.com.ua | awk '$2=="STREAM" {print "Production DNS IPv4: " $1}' | sort -u
+      - name: Recheck only failed Telegram read operations
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          ADMIN_TELEGRAM_ID: ${{ secrets.ADMIN_TELEGRAM_ID }}
+        run: |
+          for attempt in 1 2 3; do
+            if python3 -I ops/acc-worker-verified.py telegram; then exit 0; fi
+            if [ "$attempt" -lt 3 ]; then sleep 5; fi
+          done
+          exit 1
