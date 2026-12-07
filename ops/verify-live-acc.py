@@ -1,4 +1,5 @@
-import json
+from tempfile import TemporaryDirectory
+import subprocess
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -34,9 +35,26 @@ assert code in (301, 308) and headers.get("Location") == ROOT + path, "HTTP apex
 code, headers, _ = get("http://www.allacontactical.com.ua" + path)
 assert code in (301, 308) and headers.get("Location") in (ROOT + path, "https://www.allacontactical.com.ua" + path), "HTTP www HTTPS redirect"
 print("TLS and canonical redirect healthy, path and query preserved.")
-assert get(WORKER + "/admin.html")[0] == 200
-assert get(WORKER + "/admin/me")[0] == 403
-assert get(WORKER + "/admin/orders")[0] == 403
-code, headers, _ = get(WORKER + "/orders/guest", "OPTIONS", {"Origin":ROOT,"Access-Control-Request-Method":"POST","Access-Control-Request-Headers":"Content-Type"})
-assert code == 204 and headers.get("Access-Control-Allow-Origin") == ROOT and "POST" in headers.get("Access-Control-Allow-Methods","")
-print("Public admin loads, protected routes refuse unauthenticated reads, checkout CORS confirmed.")
+def probe_worker(path, options=()):
+    with TemporaryDirectory() as directory:
+        output = Path(directory) / "body"
+        header_file = Path(directory) / "headers"
+        status = subprocess.check_output(
+            ["curl", "-sS", "--max-time", "15", "-H", "Cache-Control: no-cache",
+             "-D", str(header_file), "-o", str(output), "-w", "%{http_code}", *options, WORKER + path],
+            text=True, timeout=18
+        )
+        print(f"Worker {path}: HTTP {status}")
+        return int(status), header_file.read_text().lower(), output.read_text()
+
+status, headers, body = probe_worker("/admin.html")
+assert status == 200 and 'id="loginBtn"' in body and "content-security-policy:" in headers
+for path in ("/admin/me", "/admin/orders"):
+    assert probe_worker(path)[0] == 403
+code, headers, _ = probe_worker("/orders/guest", (
+    "-X", "OPTIONS", "-H", "Origin: " + ROOT,
+    "-H", "Access-Control-Request-Method: POST", "-H", "Access-Control-Request-Headers: Content-Type"
+))
+assert code == 204 and f"access-control-allow-origin: {ROOT}" in headers
+assert any("post" in s for s in headers.splitlines() if s.startswith("access-control-allow-methods:"))
+print("Public admin login loads with CSP, protected routes refuse anonymous reads, checkout CORS confirmed.")
