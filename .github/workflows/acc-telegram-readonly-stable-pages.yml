@@ -1,12 +1,12 @@
 name: ACC recheck Telegram transport and public DNS
 on:
   push:
-    tags: [acc-telegram-readonly-stable-pages]
+    tags: [acc-telegram-readonly-stable-pages-v2]
 permissions:
   contents: read
 jobs:
   verify:
-    if: github.repository == 'Allacontactical/acc-store' && github.ref == 'refs/tags/acc-telegram-readonly-stable-pages' && github.event.created
+    if: github.repository == 'Allacontactical/acc-store' && github.ref == 'refs/tags/acc-telegram-readonly-stable-pages-v2' && github.event.created
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
@@ -14,7 +14,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Report current public IPv4 route
-        run: getent ahostsv4 allacontactical.com.ua | awk '$2=="STREAM" {print "Production DNS IPv4: " $1}' | sort -u
+        run: |
+          getent ahostsv4 allacontactical.com.ua | awk '$2=="STREAM" {print "Production DNS IPv4: " $1}' | sort -u
       - name: Recheck only failed Telegram read operations
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
