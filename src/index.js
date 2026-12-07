@@ -1,3 +1,5 @@
+import { createGuestOrder, adminGuestOrders } from "./guest-orders.mjs";
+
 const SITE_ORIGINS = new Set([
   "https://allacontactical.com.ua",
   "https://www.allacontactical.com.ua",
@@ -5,6 +7,7 @@ const SITE_ORIGINS = new Set([
 ]);
 const CHALLENGE_TTL_SECONDS = 5 * 60;
 const SESSION_TTL_SECONDS = 30 * 24 * 60 * 60;
+const ADMIN_SESSION_TTL_SECONDS = 12 * 60 * 60;
 
 function json(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), {
@@ -114,7 +117,7 @@ async function handleAuthStatus(request, env) {
   ).bind(user.id, sessionHash, sessionExpires).run();
   return json({ status: "authenticated", session_token: sessionToken, expires_at: sessionExpires });
 }
-async function authenticatedUser(request, env) {
+async function authenticatedUser(request, env, issuedAfter = "") {
   const header = request.headers.get("Authorization") || "";
   const token = header.startsWith("Bearer ") ? header.slice(7) : "";
   if (!/^[a-f0-9]{64}$/.test(token)) return null;
@@ -122,8 +125,8 @@ async function authenticatedUser(request, env) {
   return env.DB.prepare(
     `SELECT u.id, u.telegram_user_id, u.telegram_username, u.first_name, u.last_name, u.created_at
      FROM sessions s JOIN users u ON u.id = s.user_id
-     WHERE s.token_hash = ? AND s.expires_at > ?`
-  ).bind(hash, new Date().toISOString()).first();
+     WHERE s.token_hash = ? AND s.expires_at > ? AND s.created_at > ?`
+  ).bind(hash, new Date().toISOString(), issuedAfter).first();
 }
 async function handleAccount(request, env, url) {
   if (!env.DB) return json({ error: "D1 binding DB is not configured" }, 503);
@@ -178,7 +181,8 @@ async function handleAccount(request, env, url) {
 }
 async function adminUser(request, env) {
   if (!env.DB || !env.ADMIN_TELEGRAM_ID) return null;
-  const user = await authenticatedUser(request, env);
+  const issuedAfter = new Date(Date.now() - ADMIN_SESSION_TTL_SECONDS * 1000).toISOString();
+  const user = await authenticatedUser(request, env, issuedAfter);
   if (!user || String(user.telegram_user_id) !== String(env.ADMIN_TELEGRAM_ID)) return null;
   return user;
 }
@@ -434,8 +438,14 @@ async function handleCatalogVisibility(request, env) {
 }
 
 async function handleAdmin(request, env, url) {
+  const origin = request.headers.get("Origin");
+  if (origin && origin !== url.origin) return json({ error: "Forbidden" }, 403);
   const user = await adminUser(request, env);
   if (!user) return json({ error: "Forbidden" }, 403);
+
+  if (url.pathname === "/admin/orders" || url.pathname === "/admin/orders/notify") {
+    return adminGuestOrders(request, env, url, json);
+  }
 
   // Safe workflow_dispatch probe. Diagnostic mode is explicitly excluded from product publishing.
   if (url.pathname === "/admin/github-dispatch-check" && request.method === "POST") {
@@ -734,6 +744,9 @@ async function handleWebhook(request, env) {
     const payload = fullText.split(/\s+/)[1] || "";
     const match = payload.match(/^login_([a-f0-9]{56})$/);
     if (match && env.DB) {
+      if (String(message.from?.id) !== String(chatId) || (message.chat.type && message.chat.type !== "private")) {
+        return new Response("OK");
+      }
       const hash = await sha256(match[1]);
       const result = await env.DB.prepare(
         `UPDATE login_challenges
@@ -830,17 +843,54 @@ async function handleCustomerOrder(request, env) {
   return json({ ok: true, order_id: id }, 201);
 }
 
+async function adminAsset(request, env, path) {
+  const asset = await env.ASSETS.fetch(new Request(new URL(path, request.url), { method: "GET" }));
+  if (!asset.ok) return asset;
+  const headers = new Headers(asset.headers);
+  headers.delete("Content-Length");
+  headers.delete("Content-Encoding");
+  headers.delete("ETag");
+  headers.set("Cache-Control", "no-store");
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("X-Frame-Options", "DENY");
+  headers.set("Referrer-Policy", "no-referrer");
+  headers.set("X-Robots-Tag", "noindex, nofollow");
+  const body = await asset.text();
+  let policy = [
+    "default-src 'none'", "base-uri 'none'", "frame-ancestors 'none'"
+  ];
+  if (path === "/admin.html") {
+    const scripts = [...body.matchAll(/<script>([\s\S]*?)<\/script>/gi)];
+    if (scripts.length !== 1) return new Response("Admin page unavailable", { status: 503 });
+    const script = scripts[0][1].replace(/\r\n?/g, "\n");
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(script));
+    const hash = btoa(String.fromCharCode(...new Uint8Array(digest)));
+    policy = policy.concat([
+      `script-src 'sha256-${hash}'`, "style-src 'unsafe-inline'", "connect-src 'self'",
+      "img-src 'self' https: data: blob:", "form-action 'self'", "worker-src 'self'"
+    ]);
+  } else {
+    policy.push("script-src https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js");
+  }
+  headers.set("Content-Security-Policy", policy.join("; "));
+  return new Response(request.method === "HEAD" ? null : body, { headers });
+}
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     if (url.pathname === "/webhook" && request.method === "POST") return handleWebhook(request, env);
     if (url.pathname === "/orders" && request.method === "POST") return withCors(await handleCustomerOrder(request, env), request);
 
+    if (url.pathname === "/orders/guest" && request.method === "POST") {
+      return withCors(await createGuestOrder(request, env, ctx, { json, sha256, randomToken, allowedOrigins: SITE_ORIGINS }), request);
+    }
+
     const cors = corsHeaders(request);
     if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
-    if (request.method === "GET" && url.pathname === "/admin.html" && env.ASSETS) {
-      const assetUrl = new URL("/admin.html", request.url);
-      return env.ASSETS.fetch(new Request(assetUrl, request));
+    if (["GET", "HEAD"].includes(request.method) && env.ASSETS &&
+        ["/admin.html", "/xlsx-reader.js"].includes(url.pathname)) {
+      return adminAsset(request, env, url.pathname);
     }
     if ((request.method === "GET" || request.method === "HEAD") && url.pathname.startsWith("/product-images/") && env.PRODUCT_IMAGES) {
       const key = url.pathname.slice("/product-images/".length);
@@ -1049,7 +1099,7 @@ export default {
       return json({ ok: true, id, publish_status: status });
     }
 
-    if (url.pathname.startsWith("/admin/")) return withCors(await handleAdmin(request, env, url), request);
+    if (url.pathname.startsWith("/admin/")) return handleAdmin(request, env, url);
     if ((request.method === "GET" && (url.pathname === "/account/me" || url.pathname === "/account/cart")) ||
         (request.method === "PUT" && url.pathname === "/account/cart") ||
         (request.method === "POST" && url.pathname === "/auth/logout")) {
