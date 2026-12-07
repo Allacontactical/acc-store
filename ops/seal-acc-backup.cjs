@@ -1,0 +1,12 @@
+const crypto = require("node:crypto");
+const fs = require("node:fs");
+const [input, publicKey, output] = process.argv.slice(2);
+const key = crypto.randomBytes(32);
+const iv = crypto.randomBytes(12);
+const wrapped = crypto.publicEncrypt({ key: fs.readFileSync(publicKey), oaepHash: "sha256" }, key);
+const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
+const data = Buffer.concat([cipher.update(fs.readFileSync(input)), cipher.final()]);
+const fmt = Buffer.from("ACCD1BK1");
+const length = Buffer.alloc(2);
+length.writeUInt16BE(wrapped.length);
+fs.writeFileSync(output, Buffer.concat([fmt,length,wrapped,iv,cipher.getAuthTag(),data]), { mode: 0o600 });

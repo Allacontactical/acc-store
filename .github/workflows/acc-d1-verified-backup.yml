@@ -1,0 +1,43 @@
+name: ACC verify and seal production D1 backup
+on:
+  push:
+    tags: [acc-release-d1-backup-e7e2878]
+permissions:
+  contents: read
+jobs:
+  backup:
+    if: github.repository == 'Allacontactical/acc-store' && github.ref == 'refs/tags/acc-release-d1-backup-e7e2878' && github.event.created && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify target and export D1 without application writes
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          WRANGLER_SEND_METRICS: "false"
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD^)" = e7e2878cda2a5d2f5c4082d0723114ae9aafae90
+          node -e 'const {d1_databases:[db]}=JSON.parse(require("node:fs").readFileSync("wrangler.jsonc")); if (db.binding!=="DB" || db.database_name!=="acc-catalog-db" || db.database_id!=="506eb009-1462-4ff6-a781-1404e9aecf59") process.exit(1)'
+          test -n "$CLOUDFLARE_API_TOKEN"
+          umask 077
+          private=$(mktemp -d)
+          trap 'rm -rf -- "$private"' EXIT
+          npx --yes wrangler@4.160.0 d1 time-travel info acc-catalog-db --json --config wrangler.jsonc > "$private/time-travel.json" 2> "$private/bookmark.log" || { echo 'D1 Time Travel lookup failed'; exit 1; }
+          npx --yes wrangler@4.160.0 d1 export acc-catalog-db --remote --skip-confirmation --config wrangler.jsonc --output "$private/d1.sql" > "$private/export.log" 2>&1 || { echo 'D1 export failed'; exit 1; }
+          python3 -I ops/verify-acc-sql.py "$private/d1.sql" "$private/time-travel.json"
+          tar -czf "$private/verified.tar.gz" -C "$private" d1.sql time-travel.json
+          mkdir -p "$RUNNER_TEMP/acc-sealed"
+          node ops/seal-acc-backup.cjs "$private/verified.tar.gz" ops/acc-d1-backup-public.pem "$RUNNER_TEMP/acc-sealed/acc-d1-backup.enc"
+          test -s "$RUNNER_TEMP/acc-sealed/acc-d1-backup.enc"
+      - name: Upload only the authenticated ciphertext
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: acc-d1-backup-encrypted
+          path: ${{ runner.temp }}/acc-sealed/acc-d1-backup.enc
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
