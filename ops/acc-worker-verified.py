@@ -5,6 +5,7 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -35,18 +36,26 @@ def get(url, credential=None):
     headers = {"Cache-Control": "no-cache", "User-Agent": "ACC-readonly-preflight"}
     if credential:
         headers["Authorization"] = f"Bearer {credential}"
-    try:
-        with OPENER.open(urllib.request.Request(url, headers=headers, method="GET"), timeout=10) as response:
-            if response.status != 200:
-                raise CheckError(f"HTTP {response.status}")
-            data = response.read(MAX_BYTES + 1)
-            if len(data) > MAX_BYTES:
-                raise CheckError("Ответ превысил предел размера")
-            return data
-    except urllib.error.HTTPError as error:
-        raise CheckError(f"HTTP {error.code}") from None
-    except (OSError, ValueError):
-        raise CheckError("HTTPS-запрос заблокирован или недоступен") from None
+    for attempt in range(3):
+        try:
+            request = urllib.request.Request(url, headers=headers, method="GET")
+            with OPENER.open(request, timeout=10) as response:
+                if response.status != 200:
+                    raise CheckError(f"HTTP {response.status}")
+                data = response.read(MAX_BYTES + 1)
+                if len(data) > MAX_BYTES:
+                    raise CheckError("Ответ превысил предел размера")
+                return data
+        except urllib.error.HTTPError as error:
+            if error.code not in (429, 502, 503, 504) or attempt == 2:
+                raise CheckError(f"HTTP {error.code}") from None
+        except OSError as error:
+            if attempt == 2:
+                reason = getattr(error, "reason", error)
+                raise CheckError(f"HTTPS-запрос недоступен ({type(reason).__name__})") from None
+        except ValueError:
+            raise CheckError("Некорректный HTTPS-запрос") from None
+        time.sleep(3 * (attempt + 1))
 
 
 def api(url, success_key, credential=None):
