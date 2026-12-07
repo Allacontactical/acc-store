@@ -1,0 +1,86 @@
+name: ACC deploy Worker with checkout and notifications closed
+on:
+  push:
+    tags: [acc-release-worker-closed-stable-pages]
+permissions:
+  contents: read
+concurrency:
+  group: allacontactical-production-worker
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.repository == 'Allacontactical/acc-store' && github.ref == 'refs/tags/acc-release-worker-closed-stable-pages' && github.event.created && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Release closed Worker and check production safeguards
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          ADMIN_TELEGRAM_ID: ${{ secrets.ADMIN_TELEGRAM_ID }}
+          TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
+          ACC_CONTENTS_TOKEN: ${{ secrets.ACC_CONTENTS_TOKEN }}
+          WRANGLER_SEND_METRICS: "false"
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = 222a3997d11fcc30dd5d0f1e809ba61f446788e8
+          test "$(git ls-remote --refs https://github.com/Allacontactical/acc-store.git refs/heads/main | cut -f1)" = 9105a877847d95058a817c49b957a759efc2ef6b
+          test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' https://allacontactical.com.ua/checkout.html)" = 404
+          umask 077
+          private=$(mktemp -d)
+          rollback_version=cbf383fd-603a-4892-bbcd-920d75d05088
+          armed=false
+          wr() { npx --yes wrangler@4.160.0 "$@" --config wrangler.jsonc; }
+          finish() {
+            code=$?
+            trap - EXIT
+            if [ "$code" -ne 0 ] && [ "$armed" = true ]; then
+              echo 'Verification failed. Restoring the previous Worker version.'
+              if wr rollback "$rollback_version" --yes > "$private/rollback.log" 2>&1 &&
+                 ACC_EXPECTED_VERSION="$rollback_version" python3 -I ops/acc-worker-verified.py cloudflare; then
+                echo 'Previous Worker version restored and verified.'
+              else
+                echo 'Rollback could not be verified.'
+              fi
+            fi
+            rm -rf -- "$private"
+            exit "$code"
+          }
+          trap finish EXIT
+          ACC_EXPECTED_VERSION="$rollback_version" python3 -I ops/acc-worker-verified.py cloudflare
+          python3 -I ops/acc-worker-verified.py telegram
+          wr d1 execute acc-catalog-db --remote --json --command 'SELECT sequence, order_number, request_id, notification_status FROM guest_orders LIMIT 0' | jq -e '.[0].success == true' >/dev/null
+          [[ "$TELEGRAM_WEBHOOK_SECRET" =~ ^[a-f0-9]{64}$ ]]
+          node - "$private/secrets.json" <<'NODE'
+          const fs = require("node:fs");
+          const names = ["TELEGRAM_BOT_TOKEN", "ADMIN_TELEGRAM_ID", "TELEGRAM_WEBHOOK_SECRET", "ACC_CONTENTS_TOKEN"];
+          const bindings = {};
+          for (const name of names) {
+            if (!process.env[name]) throw new Error("Missing binding: " + name);
+            bindings[name] = process.env[name];
+          }
+          fs.writeFileSync(process.argv[2], JSON.stringify(bindings), { mode: 0o600 });
+          NODE
+          armed=true
+          wr deploy --var GUEST_ORDER_ENABLED:false --var GUEST_ORDER_TELEGRAM_ENABLED:false --secrets-file "$private/secrets.json" > "$private/deploy.log" 2>&1 || { echo 'Worker upload failed'; exit 1; }
+          deployed=$(sed -nE 's/.*Current Version ID: ([a-f0-9-]{36}).*/\1/p' "$private/deploy.log" | tail -1)
+          [[ "$deployed" =~ ^[a-f0-9-]{36}$ ]]
+          ACC_EXPECTED_VERSION="$deployed" ACC_CHECK_CLOSED_FLAGS=true python3 -I ops/acc-worker-verified.py cloudflare
+          worker=https://allacontactical-bot.allacontactical.workers.dev
+          test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' "$worker/admin.html")" = 200
+          test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' "$worker/admin/me")" = 403
+          test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code} %{redirect_url}' "$worker/account.html")" = '302 https://allacontactical.com.ua/account.html'
+          test "$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' https://allacontactical.com.ua/checkout.html)" = 404
+          python3 -I ops/acc-worker-verified.py telegram
+          curl --silent --show-error --fail-with-body --max-time 15 --request POST             "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage"             --data-urlencode "chat_id=${ADMIN_TELEGRAM_ID}"             --data-urlencode 'text=ACC: перевірка каналу сповіщень перед запуском. Замовлення не створювалося.'             > "$private/telegram.json"
+          jq -e --arg owner "$ADMIN_TELEGRAM_ID" '.ok and ((.result.chat.id|tostring)==$owner)' "$private/telegram.json" >/dev/null
+          echo 'Single approved Telegram test message accepted. No order created.'
+          echo "Worker ready with both flags off: $deployed"
+          getent ahostsv4 allacontactical.com.ua | awk '$2=="STREAM" {print "Production DNS IPv4: " $1}' | sort -u || true
+          armed=false
