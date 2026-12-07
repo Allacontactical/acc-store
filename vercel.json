@@ -1,4 +1,1 @@
-{
-  "buildCommand": "node scripts/build-storefront.mjs",
-  "outputDirectory": "dist"
-}
+{"git":{"deploymentEnabled":false}}
