@@ -1,0 +1,20 @@
+name: ACC verify current domain (read-only)
+on:
+  push:
+    tags: [acc-verify-e7e2878-alias]
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'Allacontactical/acc-store' && github.ref == 'refs/tags/acc-verify-e7e2878-alias' && github.event.created && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Compare production HTML with prior commit
+        run: |
+          test "$(git rev-parse HEAD^)" = e7e2878cda2a5d2f5c4082d0723114ae9aafae90
+          python3 scripts/verify-acc-prod-alias.py
