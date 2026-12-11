@@ -8,6 +8,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { after, before, test } from "node:test";
 import worker from "../src/index.js";
+import { catalogInsert } from "../src/catalog.mjs";
 import { createGuestOrder } from "../src/guest-orders.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -18,8 +19,6 @@ const { Miniflare, convertV4MiniflareOptions } = require("miniflare");
 const { chromium } = require("playwright-core");
 const catalogURL = "https://catalog.acc-test.invalid/products.json";
 const telegramURL = "https://api.telegram.org/botfake-test-only/sendMessage";
-const githubAPI = "https://api.github.com/repos/Allacontactical/acc-store";
-let proposedCatalog;
 const adminToken = "a".repeat(64), customerToken = "b".repeat(64);
 const catalog = [
   { id: "2901739399", title: "Тестова куртка", price: 1250.5, quantity: "6", category: "Мисливські шапки, кепки, бафи." },
@@ -33,7 +32,7 @@ const catalog = [
 let mf, db, server, origin, browser;
 let telegramMode = "ok", telegramAttempts = [], unexpectedEgress = [];
 const forwardPaths = new Set(["/orders/guest", "/admin/orders", "/admin/orders/notify", "/admin/me",
-  "/admin/import/batches", "/admin/manual-product", "/admin/import/items", "/admin/import/item", "/admin/import/publish", "/catalog/size-stock", "/account/me", "/account/cart", "/admin.html", "/xlsx-reader.js"]);
+  "/catalog/products", "/admin/catalog/product", "/admin/catalog/visibility", "/internal/catalog-storage-check", "/admin/import/batches", "/admin/manual-product", "/admin/import/items", "/admin/import/item", "/admin/import/publish", "/catalog/size-stock", "/account/me", "/account/cart", "/admin.html", "/xlsx-reader.js"]);
 const mime = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript",
   ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".jpg": "image/jpeg"
@@ -82,13 +81,13 @@ before(async () => {
       name: "acc-guest-integration",
       compatibilityDate: "2026-10-16",
       modulesRoot: root,
-      modules: ["src/index.js", "src/guest-orders.mjs", "src/catalog-github.mjs", "checkout-rules.mjs"].map(path => ({
+      modules: ["src/index.js", "src/guest-orders.mjs", "src/catalog.mjs", "checkout-rules.mjs"].map(path => ({
         type: "ESModule", path: join(root, path)
       })),
       d1Databases: { DB: "acc-guest-in-memory" },
       bindings: {
         GUEST_ORDER_ENABLED: "true", GUEST_ORDER_TELEGRAM_ENABLED: "true",
-        GUEST_ORDER_CATALOG_URL: catalogURL, ACC_CONTENTS_TOKEN: "fake-github-test-only", TELEGRAM_BOT_TOKEN: "fake-test-only", ADMIN_TELEGRAM_ID: "99001"
+        ACC_CONTENTS_TOKEN: "fake-github-test-only", TELEGRAM_BOT_TOKEN: "fake-test-only", ADMIN_TELEGRAM_ID: "99001"
       },
       serviceBindings: {
         ASSETS: async request => {
@@ -100,20 +99,6 @@ before(async () => {
       },
       outboundService: async request => {
         if (request.url === catalogURL) return Response.json(catalog);
-        if (request.url.startsWith(githubAPI + "/")) {
-          const path = request.url.slice(githubAPI.length);
-          if (path === "/git/ref/heads/main") return Response.json({ object: { sha: "a".repeat(40) } });
-          if (path.startsWith("/contents/products.json?ref=")) return Response.json({ sha: "b".repeat(40) });
-          if (path.startsWith("/git/blobs/")) return Response.json(catalog);
-          if (path === "/git/refs") return Response.json({});
-          if (path === "/contents/products.json" && request.method === "PUT") {
-            const data = await request.json();
-            assert.match(data.branch, /^acc-catalog\/import-/);
-            proposedCatalog = JSON.parse(Buffer.from(data.content, "base64").toString("utf8"));
-            return Response.json({});
-          }
-          if (path === "/pulls" && request.method === "POST") return Response.json({ number: 42 });
-        }
         if (request.url === telegramURL) {
           telegramAttempts.push(await request.json());
           if (telegramMode === "delayed") await delay(160);
@@ -137,6 +122,7 @@ before(async () => {
         .bind("old-test-inquiry", "Тест", "0500000000", "Старий запит", "Київ").run();
     }
   }
+  await db.batch(catalog.map(product => catalogInsert(db, product)));
   for (const [token, id] of [[adminToken, "99001"], [customerToken, "99002"]]) {
     const user = await db.prepare("INSERT INTO users(telegram_user_id) VALUES (?) RETURNING id").bind(id).first();
     const hash = createHash("sha256").update(token).digest("hex");
@@ -204,7 +190,7 @@ test("D1 saves server-priced COD order and notifies the owner without contact da
   assert.equal(order.phone, "+380500000000");
   assert.equal(order.warehouse, "Тестове відділення № 1");
   assert.deepEqual(JSON.parse(order.items_json), [
-    { id: "2901739399", size: "XL", quantity: 2, title: "Тестова куртка", unit_price_cents: 125050, subtotal_cents: 250100 }
+    { id: "2901739399", size: "XL", quantity: 2, title: "Тестова куртка", unit_price_cents: 125050, subtotal_cents: 250100, catalog_revision: 1 }
   ]);
   const message = telegramAttempts.find(item => item.text.includes(order_id));
   assert.equal(message.chat_id, "99001");
@@ -429,7 +415,7 @@ test("admin panel uses a recent owner session and a restrictive browser policy",
 test("rate limit rejects new orders and leaves confirmed retries readable", async () => {
   const simulation = new Miniflare(convertV4MiniflareOptions({ workers: [{
     name: "rate-limit", compatibilityDate: "2026-10-16", modulesRoot: root,
-    modules: ["src/index.js", "src/guest-orders.mjs", "src/catalog-github.mjs", "checkout-rules.mjs"].map(path => ({ type: "ESModule", path: join(root, path) })),
+    modules: ["src/index.js", "src/guest-orders.mjs", "src/catalog.mjs", "checkout-rules.mjs"].map(path => ({ type: "ESModule", path: join(root, path) })),
     d1Databases: { DB: "acc-rate-limit-test" },
     bindings: { GUEST_ORDER_ENABLED: "true", GUEST_ORDER_CATALOG_URL: catalogURL },
     ratelimits: { GUEST_ORDER_RATE: { namespace_id: "1001", simple: { limit: 1, period: 60 } } },
@@ -603,7 +589,7 @@ test("mobile 412px: owner sees order details and preview origin cannot submit", 
 test("one physical XL unit is reserved once, a different size remains independent, and cancellation releases stock", async () => {
   const sku = { id: "701", title: "Тестовий костюм", currency: "UAH", price: 20,
     size_stock: [{ size: "XL", quantity: 1 }, { size: "M", quantity: 1 }] };
-  catalog.push(sku);
+  await catalogInsert(db,sku).run();
   const order = size => payload({ items: [{ id: sku.id, size, quantity: 1 }], total_cents: 2000 });
   const first = order("xl"), second = order("XL");
   const before = await (await api("/catalog/size-stock?ids=701")).json();
@@ -630,8 +616,8 @@ test("one physical XL unit is reserved once, a different size remains independen
 });
 
 test("mobile selection keeps M and XL separate in the cart and enforces available units", async t => {
-  catalog.push({ id: "702", title: "Розмірний комплект", currency: "UAH", price: 225,
-    category: "Мисливські шапки, кепки, бафи.", size_stock: [{ size: "M", quantity: 2 }, { size: "XL", quantity: 1 }] });
+  await catalogInsert(db,{ id: "702", title: "Розмірний комплект", currency: "UAH", price: 225,
+    category: "Мисливські шапки, кепки, бафи.", size_stock: [{ size: "M", quantity: 2 }, { size: "XL", quantity: 1 }] }).run();
   const page = await mobile(t, 390, 844);
   await page.goto(origin + "/catalog.html");
   const add = page.locator('[data-acc-add="702"]');
@@ -651,7 +637,7 @@ test("mobile selection keeps M and XL separate in the cart and enforces availabl
   await noOverflow(page);
 });
 
-test("the existing admin creates a sized product with formatted text and queues a protected catalog PR", async t => {
+test("the existing admin creates, publishes, edits and hides a sized product without any GitHub calls", async t => {
   const page = await mobile(t, 412, 915);
   await page.addInitScript(({ token }) => sessionStorage.setItem("acc_admin_session", token), { token: adminToken });
   await page.goto(origin + "/_api/admin.html");
@@ -672,17 +658,31 @@ test("the existing admin creates a sized product with formatted text and queues 
   const row = await db.prepare("SELECT id, raw_json FROM import_items WHERE title = ?").bind("Новый тестовый товар").first();
   assert.ok(row);
   assert.match(JSON.parse(row.raw_json)["Опис"], /<(b|strong)>Текст описания<\/(b|strong)>/);
-  assert.equal((await api("/admin/import/item", {
-    method: "PATCH", token: adminToken, data: { id: row.id, review_status: "approved" }
-  })).status, 200);
-  const publish = await api("/admin/import/publish", { method: "POST", token: adminToken, data: { id: row.id } });
-  assert.equal(publish.status, 202);
-  assert.equal((await publish.json()).pull_number, 42);
-  const staged = proposedCatalog.find(product => product.title === "Новый тестовый товар");
-  assert.deepEqual(staged.size_stock, [{ size: "XL", quantity: 1 }]);
-  assert.equal(staged.availability_status, "in_stock");
-  const state = await db.prepare("SELECT publish_status, publish_commit_sha, is_published FROM import_items WHERE id = ?").bind(row.id).first();
-  assert.equal(state.publish_status, "queued");
-  assert.match(state.publish_commit_sha, new RegExp("^acc-catalog/import-" + row.id + "-"));
-  assert.equal(state.is_published, 0);
+  const item = page.locator("#items tr").filter({ hasText: "Новый тестовый товар" });
+  await item.getByRole("button", { name: "Одобрить", exact:true }).click();
+  page.once("dialog", dialog => dialog.accept());
+  await item.getByRole("button", { name: "Опубликовать на сайте" }).click();
+  await item.getByText("На сайте", {exact:true}).waitFor();
+  const initial = (await (await api("/catalog/products")).json()).find(product => product.title === "Новый тестовый товар");
+  assert.deepEqual(initial.size_stock, [{ size:"XL", quantity:1 }]);
+  assert.equal(initial.availability_status,"in_stock");
+  const state = await db.prepare("SELECT publish_status,is_published FROM import_items WHERE id = ?").bind(row.id).first();
+  assert.deepEqual(state,{publish_status:"published",is_published:1});
+
+  await page.locator("#loadCatalogBtn").click();
+  const published = page.locator(".catalog-product").filter({hasText:"Новый тестовый товар"});
+  assert.match(await published.textContent(), /Артикул A[0-9A-Z-]+/);
+  await published.getByRole("button",{name:"Редактировать"}).click();
+  await page.locator("#catalogEditTitle").fill("Изменённый тестовый товар");
+  page.once("dialog",dialog=>dialog.accept());
+  await page.locator("#catalogEditSave").click();
+  await text(page,"#catalogStatus",/Изменения опубликованы/);
+  assert.ok((await (await api("/catalog/products")).json()).some(product=>product.title==="Изменённый тестовый товар"));
+  const edited = page.locator(".catalog-product").filter({hasText:"Изменённый тестовый товар"});
+  page.once("dialog",dialog=>dialog.accept());
+  await edited.getByRole("button",{name:/Снять с сайта/}).click();
+  await text(page,"#catalogStatus",/Товар снят с продажи/);
+  assert.ok(!(await (await api("/catalog/products")).json()).some(product=>String(product.id)===String(initial.id)));
+  const cartResponse = await submit(payload({items:[{id:String(initial.id),size:"XL",quantity:1}],total_cents:22500}));
+  assert.equal(cartResponse.status,409);
 });

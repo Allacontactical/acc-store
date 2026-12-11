@@ -6,7 +6,7 @@ const root = fileURLToPath(new URL("..", import.meta.url));
 const output = join(root, "dist");
 const pagesAndImages = /\.(?:html|jpe?g|png|webp|svg)$/i;
 const storefrontFiles = new Set([
-  "availability.css", "availability.js", "checkout-rules.mjs", "checkout.css", "checkout.mjs",
+  "availability.css", "availability.js", "catalog-data.js", "checkout-rules.mjs", "checkout.css", "checkout.mjs",
   "product-description.css", "product-description.js", "product-gallery.css", "product-gallery.js", "products.json", "robots.txt", "sitemap.xml"
 ]);
 

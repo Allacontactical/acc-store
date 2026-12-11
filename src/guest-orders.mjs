@@ -2,7 +2,7 @@ import {
   MAX_LINES, MAX_QUANTITY, MAX_SIZE, PRODUCT_ID, normalizePhone, normalizeSize, orderPrice, parseSizeStock, sizeQuantityLimit, stockKey
 } from "../checkout-rules.mjs";
 
-const DEFAULT_CATALOG = "https://allacontactical.com.ua/products.json";
+import { loadCatalog } from "./catalog.mjs";
 const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const ORDER_ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 const ADMIN_ORDER_ID = /^[A-Za-z0-9_-]{1,100}$/;
@@ -58,7 +58,8 @@ export function priceOrder(items, catalog) {
     const subtotal_cents = price * item.quantity;
     const variant = parseSizeStock(product.size_stock)?.find(entry => entry.size === item.size);
     lines.push({ ...item, title: product.title, unit_price_cents: price, subtotal_cents,
-      ...(variant ? { stock_limit: variant.quantity } : {}) });
+      ...(variant ? { stock_limit: variant.quantity } : {}),
+      ...(product.catalog_revision ? { catalog_revision: product.catalog_revision } : {}) });
     total += subtotal_cents;
   }
   return { lines, total };
@@ -86,11 +87,7 @@ export async function catalogSizeStock(env, url, json) {
   const ids = [...new Set((url.searchParams.get("ids") || "").split(","))];
   if (ids.length > MAX_LINES || ids.some(id => !PRODUCT_ID.test(id))) return json({ error: "invalid_products" }, 400);
   try {
-    const response = await fetch(env.GUEST_ORDER_CATALOG_URL || DEFAULT_CATALOG, {
-      redirect: "manual", signal: AbortSignal.timeout(6000), headers: { "Cache-Control": "no-cache" }
-    });
-    if (!response.ok) throw new Error("Catalog unavailable");
-    const catalog = await response.json();
+    const catalog = await loadCatalog(env);
     return json({ stock: await remainingStock(env.DB, catalog.filter(product => ids.includes(String(product.id)) && !product.hidden)) });
   } catch {
     return json({ error: "stock_unavailable" }, 503);
@@ -186,12 +183,8 @@ export async function createGuestOrder(request, env, ctx, { json, sha256, random
       if (!success) return json({ error: "too_many_orders" }, 429);
     }
 
-    const response = await fetch(env.GUEST_ORDER_CATALOG_URL || DEFAULT_CATALOG, {
-      redirect: "manual", signal: AbortSignal.timeout(6000), headers: { "Cache-Control": "no-cache" }
-    });
-    if (!response.ok) return json({ error: "catalog_unavailable" }, 503);
-    const catalog = await response.json();
-    if (!Array.isArray(catalog)) return json({ error: "catalog_unavailable" }, 503);
+    const catalog = await loadCatalog(env).catch(() => null);
+    if (!catalog) return json({error:"catalog_unavailable"},503);
     const quote = priceOrder(data.items, catalog);
     if (!quote) return json({ error: "item_unavailable" }, 409);
     if (quote.total !== data.quotedTotal) return json({ error: "price_changed" }, 409);
@@ -229,7 +222,7 @@ export async function createGuestOrder(request, env, ctx, { json, sha256, random
     console.error("Guest order number could not be allocated");
     return json({ error: "order_unavailable" }, 503);
   } catch (error) {
-    if (String(error.message).includes("ACC_SIZE_STOCK_EXCEEDED")) return json({ error: "item_unavailable" }, 409);
+    if (/ACC_SIZE_STOCK_EXCEEDED|ACC_CATALOG_CHANGED/.test(String(error.message))) return json({ error: "item_unavailable" }, 409);
     console.error("Guest order could not be processed");
     return json({ error: "order_unavailable" }, 503);
   }

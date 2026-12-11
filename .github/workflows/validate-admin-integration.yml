@@ -7,7 +7,8 @@ on:
     paths:
       - "src/**"
       - "checkout*.mjs"
-      - ".github/workflows/sync-acc-catalog.yml"
+      - "catalog-data.js"
+      - "scripts/seed-acc-catalog.mjs"
       - "products.json"
       - "vercel.json"
       - "scripts/build-storefront.mjs"
@@ -52,6 +53,8 @@ jobs:
           db.execute("SELECT order_number, request_id, notification_status FROM guest_orders LIMIT 0")
           db.execute("SELECT product_id, size, quantity FROM guest_order_size_stock LIMIT 0")
           assert db.execute("SELECT 1 FROM sqlite_schema WHERE name='guest_orders_reserve_size_stock' AND type='trigger'").fetchone()
+          db.execute("SELECT id,product_json,revision FROM catalog_products LIMIT 0")
+          assert db.execute("SELECT 1 FROM sqlite_schema WHERE name='guest_orders_guard_catalog_revision' AND type='trigger'").fetchone()
           columns = {row[1] for row in db.execute("PRAGMA table_info(import_items)")}
           required = {"quantity", "is_published", "public_product_id", "publish_status", "publish_commit_sha"}
           missing = required - columns

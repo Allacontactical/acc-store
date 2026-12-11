@@ -1,4 +1,4 @@
-import { articleFor, CATALOG_CONTENTS_URL, proposeCatalogUpdate } from "./catalog-github.mjs";
+import { articleFor, catalogInsert, catalogUpdate, isCatalogImage, listCatalog, loadCatalog, readCatalogCard, withoutCatalogRevision } from "./catalog.mjs";
 import { parseSizeStock } from "../checkout-rules.mjs";
 import { createGuestOrder, adminGuestOrders, catalogSizeStock, remainingStock } from "./guest-orders.mjs";
 
@@ -265,7 +265,6 @@ function buildPublishedProduct(item) {
   if (Number.isFinite(parsedPrice)) product.price = parsedPrice;
   if (category) product.category = category;
   if (images.length) { product.image = images[0]; product.images = images; }
-  if (item.prom_url) product.url = item.prom_url;
   if (availability) product.availability = availability;
   // Prom exports use Опис_укр for Ukrainian text and Опис for Russian text.
   // Keep legacy aliases for older/manual imports without overwriting source values.
@@ -299,64 +298,34 @@ function isSafe281ImportBatch(batch, itemCount) {
     batch.status === "ready");
 }
 
-function catalogGitHubHeaders(env) {
-  return {
-    Accept: "application/vnd.github+json",
-    Authorization: "Bearer " + env.ACC_CONTENTS_TOKEN,
-    "User-Agent": "AllaconTactical-ACC-Catalog-Publisher",
-    "X-GitHub-Api-Version": "2022-11-28"
-  };
-}
-
-async function readCatalogForAdmin(headers) {
-  const response = await fetch(CATALOG_CONTENTS_URL + "?ref=main", {
-    headers: { ...headers, Accept: "application/vnd.github.object+json" },
-    cache: "no-store"
-  });
-  if (!response.ok) throw new Error("Не удалось прочитать каталог GitHub (HTTP " + response.status + ")");
-  const { sha } = await response.json();
-  if (!/^[a-f0-9]{40}$/.test(sha || "")) throw new Error("GitHub не вернул версию каталога");
-
-  // A blob URL pins the raw contents to the same SHA used by the update.
-  const blobUrl = "https://api.github.com/repos/Allacontactical/acc-store/git/blobs/" + sha;
-  const blob = await fetch(blobUrl, { headers: { ...headers, Accept: "application/vnd.github.raw+json" } });
-  if (!blob.ok) throw new Error("Не удалось загрузить каталог GitHub (HTTP " + blob.status + ")");
-  const products = await blob.json();
-  if (!Array.isArray(products)) throw new Error("Формат каталога GitHub изменился");
-  return { sha, products };
-}
-
 async function handleCatalogProduct(request, env, url) {
- if (!env.ACC_CONTENTS_TOKEN) return json({error:"Не настроен доступ к каталогу GitHub"},503);
- const headers = catalogGitHubHeaders(env);
  try {
   if (request.method === "GET") {
    const id = url.searchParams.get("id") || "";
    if (!/^[0-9]{1,20}$/.test(id)) return json({error:"Некорректный ID"},400);
-   const {sha,products} = await readCatalogForAdmin(headers);
-   const matches = products.filter(p => String(p.id) === id);
-   if (matches.length !== 1) return json({error:matches.length?"Повторяющийся ID":"Товар не найден"},matches.length?409:404);
-   const remaining = await remainingStock(env.DB, matches);
-   return json({sha,product:{ ...matches[0], article: articleFor(id) }, remaining: remaining[id] || []});
+   const row = await readCatalogCard(env.DB, id);
+   if (!row) return json({error:"Товар не найден"},404);
+   const remaining = await remainingStock(env.DB, [row.product]);
+   return json({ revision: row.revision, product:{ ...row.product, article: articleFor(id) }, remaining: remaining[id] || [] });
   }
   const payload = await request.json().catch(()=>null);
   const id = payload?.id;
-  if (typeof id !== "string" || !/^[0-9]{1,20}$/.test(id) || !/^[a-f0-9]{40}$/.test(payload?.sha||"")) return json({error:"Некорректный ID или версия"},400);
+  if (typeof id !== "string" || !/^[0-9]{1,20}$/.test(id) || !Number.isSafeInteger(payload?.revision) || payload.revision < 1) return json({error:"Некорректный ID или версия"},400);
   const textFields = {title:500,brand:120,category:160,description:12000,quantity:40,expected_arrival:100};
   for (const [field,max] of Object.entries(textFields)) {
    if (typeof payload[field] !== "string" || payload[field].length > max) return json({error:"Некорректное поле "+field},400);
   }
   if (!payload.title.trim() || !payload.category.trim()) return json({error:"Название и категория обязательны"},400);
+  if ([payload.title,payload.description].some(text => /prom\.ua/i.test(text))) return json({error:"Удалите ссылки Prom из карточки."},400);
   const price = Number(payload.price);
   if (payload.price === "" || !Number.isFinite(price) || price < 0 || price > 100000000) return json({error:"Некорректная цена"},400);
   if (!["","in_stock","expected","preorder","out_of_stock"].includes(payload.availability_status)) return json({error:"Некорректный статус наличия"},400);
   if (typeof payload.images_changed !== "boolean") return json({error:"Некорректное состояние фото"},400);
-  if (!Array.isArray(payload.images) || payload.images.length > 30 || payload.images.some(x => typeof x !== "string" || x.length > 2000 || !/^https:\/\//.test(x))) return json({error:"Некорректные ссылки на фото"},400);
-  const {sha,products} = await readCatalogForAdmin(headers);
-  if (sha !== payload.sha) return json({error:"Каталог изменился после открытия карточки. Обновите товар и повторите редактирование."},409);
-  const matches = products.filter(p=>String(p.id)===id);
-  if (matches.length !== 1) return json({error:"Товар не найден или ID повторяется"},409);
-  const product=matches[0];
+  if (!Array.isArray(payload.images) || payload.images.length > 30 || payload.images.some(x => !isCatalogImage(x))) return json({error:"Некорректные ссылки на фото"},400);
+  const row = await readCatalogCard(env.DB,id);
+  if (!row) return json({error:"Товар не найден"},404);
+  if (row.revision !== payload.revision) return json({error:"Карточка изменилась. Откройте её снова."},409);
+  const { product } = row;
   for (const field of ["title","brand","category","description","quantity","expected_arrival"]) product[field]=payload[field];
   product.price=price;
   product.availability_status=payload.availability_status;
@@ -371,17 +340,16 @@ async function handleCatalogProduct(request, env, url) {
     product.size_stock = sizes;
     product.quantity = String(sizes.reduce((total, variant) => total + variant.quantity, 0));
   }
-  const proposal = await proposeCatalogUpdate(headers, sha, products, "Edit ACC product " + id);
-  return json({ok:true,id,...proposal},202);
+  const saved = await catalogUpdate(env.DB, product, row.revision).run();
+  if (!saved.meta?.changes) return json({error:"Карточка изменилась. Откройте её снова."},409);
+  return json({ok:true,id,revision:row.revision+1});
  } catch(error) {return json({error:String(error.message||error).slice(0,240)},error.status === 409 ? 409 : 502);}
 }
 
 async function handleCatalogVisibility(request, env) {
-  if (!env.ACC_CONTENTS_TOKEN) return json({ error: "Не настроен доступ к каталогу GitHub" }, 503);
-  const headers = catalogGitHubHeaders(env);
   try {
     if (request.method === "GET") {
-      const { products } = await readCatalogForAdmin(headers);
+      const products = await listCatalog(env.DB);
       return json({ products: products.map(product => ({
         id: String(product.id), title: product.title, article: articleFor(product.id), category: product.category, hidden: product.hidden === true
       })) });
@@ -393,16 +361,15 @@ async function handleCatalogVisibility(request, env) {
       return json({ error: "Некорректный товар или действие" }, 400);
     }
 
-    const { sha, products } = await readCatalogForAdmin(headers);
-    const matches = products.filter(product => String(product.id) === id);
-    if (!matches.length) return json({ error: "Товар не найден в каталоге ACC" }, 404);
-    if (matches.length > 1) return json({ error: "В каталоге есть несколько товаров с этим ID" }, 409);
-    const [product] = matches;
+    const row = await readCatalogCard(env.DB, id);
+    if (!row) return json({ error: "Товар не найден в каталоге ACC" }, 404);
+    const { product } = row;
     if ((product.hidden === true) === hidden) return json({ id, hidden });
     if (hidden) product.hidden = true;
     else delete product.hidden;
-    const proposal = await proposeCatalogUpdate(headers, sha, products, (hidden ? "Hide ACC product " : "Restore ACC product ") + id);
-    return json({ id, hidden, ...proposal }, 202);
+    const result = await catalogUpdate(env.DB, product, row.revision).run();
+    if (!result.meta?.changes) return json({ error: "Карточка изменилась. Обновите список." }, 409);
+    return json({ id, hidden });
   } catch (error) {
     return json({ error: String(error.message || error).slice(0, 240) }, error.status === 409 ? 409 : 502);
   }
@@ -523,33 +490,46 @@ async function handleAdmin(request, env, url) {
     const duplicate = await env.DB.prepare("SELECT id FROM import_items WHERE id <> ? AND COALESCE(NULLIF(public_product_id, ''), product_id) = ? LIMIT 1").bind(id, publicId).first();
     if (duplicate) return json({ error: "Этот ID уже закреплён за позицией №" + duplicate.id }, 409);
     const product = buildPublishedProduct({ ...item, public_product_id: publicId });
-    // Claim the item atomically so two simultaneous publish requests cannot dispatch it twice.
-    const claimed = await env.DB.prepare("UPDATE import_items SET public_product_id = ?, publish_status = 'queued', publish_commit_sha = NULL WHERE id = ? AND review_status = 'approved' AND publish_status <> 'queued'").bind(publicId, id).run();
-    if (!claimed.meta?.changes) return json({ error: "Публикация уже запущена или товар больше не одобрен" }, 409);
+    if (typeof product.title !== "string" || !product.title.trim() || !product.category ||
+        !Number.isFinite(product.price) || product.price <= 0 || /prom\.ua/i.test(JSON.stringify(product)) ||
+        (product.images || []).some(url => !isCatalogImage(url))) {
+      return json({error:"Укажите название, категорию, цену и загрузите фотографии без ссылок на Prom."},400);
+    }
     try {
-      if (!env.ACC_CONTENTS_TOKEN) throw new Error("Не настроен доступ к каталогу GitHub");
-      const headers = catalogGitHubHeaders(env);
-      const { sha, products } = await readCatalogForAdmin(headers);
-      const index = products.findIndex(row => String(row.id) === String(publicId));
-      if (index >= 0) {
-        const existing = products[index];
-        if (existing.size_stock?.length && product.size_stock) {
-          if (existing.size_stock.some(previous => !product.size_stock.some(variant => variant.size === previous.size))) {
-            throw new Error("Для снятия существующего размера установите 0.");
-          }
-        } else if (existing.size_stock?.length) {
-          delete product.quantity;
-        }
-        products[index] = { ...existing, ...product };
+      const row = await readCatalogCard(env.DB, String(publicId));
+      if (row?.product.size_stock?.length && product.size_stock &&
+          row.product.size_stock.some(previous => !product.size_stock.some(variant => variant.size === previous.size))) {
+        return json({error:"Для снятия существующего размера установите остаток 0."},409);
       }
-      else products.push(product);
-      const proposal = await proposeCatalogUpdate(headers, sha, products, "Publish ACC product " + publicId, id);
-      await env.DB.prepare("UPDATE import_items SET publish_commit_sha = ? WHERE id = ? AND publish_status = 'queued'")
-        .bind(proposal.branch, id).run();
-      return json({ ok: true, id, public_product_id: publicId, publish_status: "review", ...proposal }, 202);
-    } catch (error) {
-      await env.DB.prepare("UPDATE import_items SET publish_status = 'failed' WHERE id = ?").bind(id).run();
-      return json({ error: "Не удалось запустить публикацию", detail: String(error.message || error).slice(0, 400) }, 502);
+      if (row?.product.size_stock?.length && !product.size_stock) delete product.quantity;
+      const next = { ...row?.product, ...product, id: row?.product.id ?? product.id };
+
+      // Both the catalog write and import status transition are conditional and atomic.
+      const revision = row?.revision ?? 0;
+      const imported = env.DB.prepare(
+        `UPDATE import_items SET public_product_id = ?, is_published = 1,
+                  publish_status = 'published', publish_commit_sha = NULL
+         WHERE id = ? AND review_status = 'approved' AND publish_status <> 'queued'
+           AND title IS ? AND price IS ? AND currency IS ? AND quantity IS ?
+           AND raw_availability IS ? AND image_urls_json IS ? AND raw_json IS ?
+           AND NOT EXISTS (
+             SELECT 1 FROM import_items WHERE id <> ? AND COALESCE(NULLIF(public_product_id, ''), product_id) = ?
+           )
+           AND COALESCE((SELECT revision FROM catalog_products WHERE id = ?), 0) = ?`
+      ).bind(publicId,id,item.title,item.price,item.currency,item.quantity,item.raw_availability,
+        item.image_urls_json,item.raw_json,id,publicId,String(publicId),revision);
+      // changes() reads the prior UPDATE inside the same D1 batch/connection.
+      const save = row
+        ? env.DB.prepare("UPDATE catalog_products SET product_json = ?, revision = revision + 1 WHERE id = ? AND revision = ? AND changes() = 1")
+          .bind(JSON.stringify(next),String(publicId),revision)
+        : env.DB.prepare(`INSERT INTO catalog_products(id, product_json, sort_order)
+             SELECT ?, ?, COALESCE((SELECT MAX(sort_order) + 1 FROM catalog_products), 0) WHERE changes() = 1`)
+          .bind(String(publicId),JSON.stringify(next));
+      const [updated, published] = await env.DB.batch([imported, save]);
+      if (!updated.meta?.changes || !published.meta?.changes) return json({error:"Карточка изменилась. Обновите список."},409);
+      return json({ ok: true, id, public_product_id: publicId, publish_status: "published" });
+    } catch {
+      return json({ error: "Не удалось сохранить товар в каталоге" }, 502);
     }
   }
 
@@ -883,6 +863,37 @@ export default {
     if (url.pathname === "/webhook" && request.method === "POST") return handleWebhook(request, env);
     if (url.pathname === "/orders" && request.method === "POST") return withCors(await handleCustomerOrder(request, env), request);
 
+    if (url.pathname === "/internal/catalog-storage-check" && request.method === "POST") {
+      const supplied = request.headers.get("Authorization") || "";
+      if (!env.ACC_CONTENTS_TOKEN || supplied !== "Bearer " + env.ACC_CONTENTS_TOKEN) return json({error:"Forbidden"},403);
+      // A fixed diagnostic has no user parameters or orders. A D1 batch is atomic,
+      // so the synthetic row cannot appear in the public catalog during the check.
+      const id = "catalog-probe-" + crypto.randomUUID();
+      const initial = { id, title: "ACC release probe", price: 1 };
+      const modified = { ...initial, title: "ACC updated probe" };
+      try {
+        const results = await env.DB.batch([
+          catalogInsert(env.DB, initial),
+          catalogUpdate(env.DB, modified, 1),
+          catalogUpdate(env.DB, { ...modified, hidden: true }, 2),
+          env.DB.prepare("SELECT revision, json_extract(product_json, '$.title') AS title, json_extract(product_json, '$.hidden') AS hidden FROM catalog_products WHERE id = ?").bind(id),
+          env.DB.prepare("DELETE FROM catalog_products WHERE id = ?").bind(id),
+          env.DB.prepare("SELECT id FROM catalog_products WHERE id = ?").bind(id)
+        ]);
+        const row = results[3].results?.[0];
+        const ok = [0,1,2,4].every(i => results[i].meta?.changes === 1) &&
+          row?.revision === 3 && row.title === modified.title && row.hidden === 1 && !results[5].results?.length;
+        return json({ok}, ok ? 200 : 503);
+      } catch { return json({ok:false},503); }
+    }
+    if (url.pathname === "/catalog/products" && request.method === "GET") {
+      try {
+        const products = (await loadCatalog(env)).filter(product => product.hidden !== true).map(withoutCatalogRevision);
+        return withCors(json(products), request);
+      } catch {
+        return withCors(json({error:"catalog_unavailable"},503), request);
+      }
+    }
     if (url.pathname === "/catalog/size-stock" && request.method === "GET") {
       return withCors(await catalogSizeStock(env, url, json), request);
     }
