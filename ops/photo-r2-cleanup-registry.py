@@ -1,0 +1,80 @@
+import base64
+import collections
+import csv
+import gzip
+import hashlib
+import io
+import json
+import os
+import re
+import subprocess
+from pathlib import Path
+
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from photo_r2_inventory import BUCKET, PUBLIC, client
+
+def live_import_keys():
+    account = os.environ["R2_ACCOUNT"]
+    url = f"https://api.cloudflare.com/client/v4/accounts/{account}/d1/database/506eb009-1462-4ff6-a781-1404e9aecf59/query"
+    sql = """SELECT DISTINCT value AS url
+             FROM import_items,
+               json_each(CASE WHEN json_valid(image_urls_json) THEN image_urls_json ELSE '[]' END)
+             WHERE type='text' AND value LIKE ? LIMIT 20001"""
+    data = subprocess.run(["curl","-fsS","--max-time","30","--oauth2-bearer",os.environ["CLOUDFLARE_API_TOKEN"],
+                           "-H","Content-Type: application/json","--data-binary","@-",url],
+                          input=json.dumps({"sql":sql,"params":[PUBLIC+"%"]}),text=True,capture_output=True)
+    if data.returncode:
+        return None
+    reply = json.loads(data.stdout)
+    records = reply["result"][0]["results"] if reply.get("success") else []
+    if not reply.get("success") or len(records)>=20001:
+        return None
+    return {record["url"][len(PUBLIC):] for record in records if record["url"].startswith(PUBLIC)}
+
+def main():
+    s3 = client()
+    current = json.loads(Path("products.json").read_text())
+    plan = json.loads(Path("ops/photo-r2-cleanup-plan.json").read_text())
+    old = {url[len(PUBLIC):] for row in current for url in [row.get("image"),*row.get("images",[])]
+           if isinstance(url,str) and url.startswith(PUBLIC)}
+    new = old | {url[len(PUBLIC):] for url in plan.values()}
+    archive_hashes = set(json.loads(Path("ops/photo-registry-d1-protected.json").read_text()))
+    live = live_import_keys()
+    protected = new | (live or set())
+    buckets = collections.defaultdict(list)
+    count = 0
+    for page in s3.get_paginator("list_objects_v2").paginate(Bucket=BUCKET):
+        for obj in page.get("Contents",[]):
+            count += 1
+            if re.fullmatch(r'"[a-f0-9]{32}"',obj["ETag"]) and obj["Size"] > 0:
+                buckets[(obj["ETag"],obj["Size"])].append(obj)
+    text = io.StringIO()
+    writer = csv.writer(text)
+    writer.writerow(["object_key","proposed_retained_peer","size_bytes","etag_md5","last_modified","classification"])
+    totals = collections.Counter()
+    for (etag,size),group in sorted(buckets.items()):
+        if len(group)<2:
+            continue
+        def saved(obj):
+            key=obj["Key"]
+            return key in protected or hashlib.sha256(key.encode()).hexdigest() in archive_hashes
+        groupsorted = sorted(group,key=lambda obj:(obj["Key"] not in new,not saved(obj),obj["Key"]))
+        keeper = groupsorted[0]["Key"]
+        for obj in groupsorted[1:]:
+            status = "referenced_keep" if saved(obj) else "duplicate_candidate_review_external_references"
+            writer.writerow([obj["Key"],keeper,size,etag.strip('"'),obj["LastModified"].isoformat(),status])
+            totals[status]+=1
+    public = serialization.load_pem_public_key(Path("ops/photo-cleanup-public.pem").read_bytes())
+    key = AESGCM.generate_key(bit_length=256)
+    nonce = os.urandom(12)
+    encrypted_key = public.encrypt(key,padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA256()),algorithm=hashes.SHA256(),label=None))
+    encoded = base64.b64encode(encrypted_key+nonce+AESGCM(key).encrypt(nonce,gzip.compress(text.getvalue().encode("utf-8-sig")),b"ACC R2 registry")).decode()
+    print("CLEANUP_SUMMARY",json.dumps({"r2_objects":count,"source_d1_live":live is not None,
+          "live_d1_references":len(live or []),"proposed_catalog_r2_keys":len(new),**totals}),flush=True)
+    for ix in range(0,len(encoded),3000):
+        print("CLEANUP_SEALED",encoded[ix:ix+3000])
+
+if __name__=="__main__":
+    main()
