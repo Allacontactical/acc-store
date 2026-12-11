@@ -4,9 +4,8 @@ import concurrent.futures
 import json
 import os
 import re
-import urllib.error
+import subprocess
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
 WORKER = "https://allacontactical-bot.allacontactical.workers.dev"
@@ -15,23 +14,21 @@ PROM = "https://images.prom.ua/"
 API = "https://api.cloudflare.com/client/v4"
 BUCKET = "acc-product-images"
 
-class NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, request, fp, code, msg, headers, new_url):
-        return None
-
-HTTP = urllib.request.build_opener(NoRedirect())
-
 def request(label, url, token="", method="GET"):
-    headers = {"Authorization": "Bearer " + token} if token else {}
-    request = urllib.request.Request(url, headers=headers, method=method)
-    try:
-        with HTTP.open(request, timeout=12) as response:
-            return response.read(12_000_000) if method == "GET" else (
-                response.status, response.headers.get_content_type(), response.headers.get("Content-Length"))
-    except urllib.error.HTTPError as error:
-        raise ValueError(f"{label}: HTTP {error.code}") from None
-    except OSError as error:
-        raise ValueError(f"{label}: HTTPS unavailable ({type(error).__name__})") from None
+    args = ["curl", "--silent", "--show-error", "--max-time", "20", "--proto", "=https",
+            "--write-out", "\n%{http_code}|%{content_type}", url]
+    if method == "HEAD":
+        args.extend(["--head", "--output", "/dev/null"])
+    if token:
+        args.extend(["--oauth2-bearer", token, "--header", "Accept: application/json"])
+    result = subprocess.run(args, capture_output=True)
+    raw, _, response = result.stdout.rpartition(b"\n")
+    code, _, mime = response.decode().partition("|")
+    if result.returncode or code != "200":
+        raise ValueError(f"{label}: HTTP {code or 'unavailable'}")
+    if method == "GET":
+        return raw
+    return int(code), mime.split(";")[0].strip().lower(), None
 
 def valid_key(key):
     return bool(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?\.webp", key))
@@ -141,7 +138,9 @@ def main():
                   without_verified_source=len(prom)-len(confirmed),
                   existing_catalog_worker_available=sum(available[u] for u in expected_r2),
                   candidate_worker_available=sum(available.values()),candidate_worker_total=len(available))
-    print(json.dumps(result,ensure_ascii=False))
+    print("INVENTORY " + json.dumps(result,ensure_ascii=False))
+    for source, matches in sorted(confirmed.items()):
+        print("EXACT_MATCH " + json.dumps([source, matches],ensure_ascii=False))
     out = Path("output")
     out.mkdir()
     (out/"photo-resume.json").write_text(json.dumps({"summary":result,"exact_metadata_matches":confirmed,
