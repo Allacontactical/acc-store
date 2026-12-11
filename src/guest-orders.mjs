@@ -1,5 +1,5 @@
 import {
-  MAX_LINES, MAX_QUANTITY, MAX_SIZE, PRODUCT_ID, normalizePhone, normalizeSize, orderPrice, quantityLimit
+  MAX_LINES, MAX_QUANTITY, MAX_SIZE, PRODUCT_ID, normalizePhone, normalizeSize, orderPrice, parseSizeStock, sizeQuantityLimit, stockKey
 } from "../checkout-rules.mjs";
 
 const DEFAULT_CATALOG = "https://allacontactical.com.ua/products.json";
@@ -51,14 +51,50 @@ export function priceOrder(items, catalog) {
   let total = 0;
   for (const item of items) {
     const product = products.get(item.id), price = orderPrice(product);
-    const quantity = (quantities.get(item.id) || 0) + item.quantity;
-    if (price === null || quantity > quantityLimit(product)) return null;
-    quantities.set(item.id, quantity);
+    const key = stockKey(product, item);
+    const quantity = (quantities.get(key) || 0) + item.quantity;
+    if (price === null || quantity > sizeQuantityLimit(product, item.size)) return null;
+    quantities.set(key, quantity);
     const subtotal_cents = price * item.quantity;
-    lines.push({ ...item, title: product.title, unit_price_cents: price, subtotal_cents });
+    const variant = parseSizeStock(product.size_stock)?.find(entry => entry.size === item.size);
+    lines.push({ ...item, title: product.title, unit_price_cents: price, subtotal_cents,
+      ...(variant ? { stock_limit: variant.quantity } : {}) });
     total += subtotal_cents;
   }
   return { lines, total };
+}
+
+export async function remainingStock(db, products) {
+  const managed = products.filter(product => Array.isArray(product.size_stock));
+  if (!managed.length) return {};
+  const { results } = await db.prepare(
+    `SELECT stock.product_id, stock.size, SUM(stock.quantity) AS used
+     FROM guest_order_size_stock AS stock JOIN guest_orders AS orders USING(order_number)
+     WHERE orders.status <> 'cancelled' AND stock.product_id IN (SELECT value FROM json_each(?))
+     GROUP BY stock.product_id,stock.size`
+  ).bind(JSON.stringify(managed.map(product => String(product.id)))).all();
+  const used = new Map(results.map(row => [stockKey({ size_stock: [] }, { id: row.product_id, size: row.size }), row.used]));
+  return Object.fromEntries(managed.map(product => [
+    String(product.id),
+    (parseSizeStock(product.size_stock) || []).map(variant => ({
+      size: variant.size, quantity: Math.max(0, variant.quantity - (used.get(stockKey(product, { id: String(product.id), size: variant.size })) || 0))
+    }))
+  ]));
+}
+
+export async function catalogSizeStock(env, url, json) {
+  const ids = [...new Set((url.searchParams.get("ids") || "").split(","))];
+  if (ids.length > MAX_LINES || ids.some(id => !PRODUCT_ID.test(id))) return json({ error: "invalid_products" }, 400);
+  try {
+    const response = await fetch(env.GUEST_ORDER_CATALOG_URL || DEFAULT_CATALOG, {
+      redirect: "manual", signal: AbortSignal.timeout(6000), headers: { "Cache-Control": "no-cache" }
+    });
+    if (!response.ok) throw new Error("Catalog unavailable");
+    const catalog = await response.json();
+    return json({ stock: await remainingStock(env.DB, catalog.filter(product => ids.includes(String(product.id)) && !product.hidden)) });
+  } catch {
+    return json({ error: "stock_unavailable" }, 503);
+  }
 }
 
 async function readOrder(request) {
@@ -90,12 +126,17 @@ async function notifyOwner(env, orderNumber) {
     `UPDATE guest_orders SET notification_status = 'sending', notification_attempt_at = unixepoch()
      WHERE order_number = ? AND (notification_status IN ('pending', 'failed')
        OR (notification_status = 'sending' AND notification_attempt_at < unixepoch() - 60))
-     RETURNING order_number, total_cents, notification_attempt_at`
+     RETURNING order_number, items_json, total_cents, notification_attempt_at`
   ).bind(orderNumber).first();
   if (!order) return;
   let sent = false;
   try {
     if (env.TELEGRAM_BOT_TOKEN && env.ADMIN_TELEGRAM_ID) {
+      const items = JSON.parse(order.items_json);
+      const sized = items.map((item, index) => ({ ...item, index })).filter(item => item.size);
+      const detailed = sized.map(item => `${item.title.slice(0,60)} · ${item.size} × ${item.quantity}`).join("\n");
+      const sizeSummary = detailed.length <= 3500 ? detailed : sized.map(item =>
+        `#${item.index + 1} · ${item.size} × ${item.quantity}`).join("\n");
       const response = await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -103,7 +144,7 @@ async function notifyOwner(env, orderNumber) {
         signal: AbortSignal.timeout(5000),
         body: JSON.stringify({
           chat_id: env.ADMIN_TELEGRAM_ID,
-          text: `Нове замовлення ${orderNumber}\nТовари: ${(order.total_cents / 100).toFixed(2)} грн\nОплата при отриманні. Деталі в адмін-панелі ACC.`
+          text: `Нове замовлення ${orderNumber}\nТовари: ${(order.total_cents / 100).toFixed(2)} грн${sizeSummary ? "\n" + sizeSummary : ""}\nОплата при отриманні. Деталі в адмін-панелі ACC.`
         })
       });
       sent = response.ok && (await response.json()).ok === true;
@@ -155,6 +196,12 @@ export async function createGuestOrder(request, env, ctx, { json, sha256, random
     if (!quote) return json({ error: "item_unavailable" }, 409);
     if (quote.total !== data.quotedTotal) return json({ error: "price_changed" }, 409);
 
+    if (quote.lines.some(line => line.stock_limit !== undefined)) {
+      // Managed stock must fail closed until the release migration is installed.
+      await env.DB.prepare("SELECT 1 FROM guest_order_size_stock LIMIT 1").first();
+      const guard = await env.DB.prepare("SELECT 1 AS present FROM sqlite_schema WHERE type = 'trigger' AND name = 'guest_orders_reserve_size_stock'").first();
+      if (!guard) return json({ error: "order_unavailable" }, 503);
+    }
     const { first_name, last_name, phone, city, warehouse } = data.contact;
     const itemsJSON = JSON.stringify(quote.lines);
     const insert = env.DB.prepare(
@@ -181,7 +228,8 @@ export async function createGuestOrder(request, env, ctx, { json, sha256, random
     }
     console.error("Guest order number could not be allocated");
     return json({ error: "order_unavailable" }, 503);
-  } catch {
+  } catch (error) {
+    if (String(error.message).includes("ACC_SIZE_STOCK_EXCEEDED")) return json({ error: "item_unavailable" }, 409);
     console.error("Guest order could not be processed");
     return json({ error: "order_unavailable" }, 503);
   }
@@ -233,7 +281,8 @@ export async function adminGuestOrders(request, env, url, json) {
       });
     }
     return json({ error: "Not found" }, 404);
-  } catch {
+  } catch (error) {
+    if (String(error.message).includes("ACC_SIZE_STOCK_CANCELLED")) return json({ error: "Запасы освобождены при отмене. Оформите новый заказ." }, 409);
     console.error("Guest orders admin operation failed");
     return json({ error: "Orders unavailable" }, 503);
   }

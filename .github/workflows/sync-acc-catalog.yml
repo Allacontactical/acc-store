@@ -1,0 +1,60 @@
+name: Sync ACC catalog to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+    paths: [products.json]
+  workflow_dispatch:
+  pull_request_target:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request_target'
+    concurrency:
+      group: acc-catalog-pages
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: production-pages-stable
+          token: ${{ secrets.ACC_CONTENTS_TOKEN }}
+      - name: Publish the current main catalog
+        run: |
+          set -euo pipefail
+          git config user.name 'ACC Catalog'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          for attempt in 1 2 3 4 5; do
+            git fetch origin '+refs/heads/main:refs/remotes/origin/main' '+refs/heads/production-pages-stable:refs/remotes/origin/production-pages-stable'
+            git reset --hard origin/production-pages-stable
+            git checkout origin/main -- products.json
+            if git diff --cached --quiet; then exit 0; fi
+            git commit -m "Sync ACC catalog from $(git rev-parse --short origin/main)"
+            if git push origin HEAD:production-pages-stable; then exit 0; fi
+            sleep "$attempt"
+          done
+          exit 1
+
+  acknowledge-import:
+    if: github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.event.pull_request.head.ref, 'acc-catalog/import-')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Record reviewed publication in the existing admin queue
+        env:
+          ACC_CONTENTS_TOKEN: ${{ secrets.ACC_CONTENTS_TOKEN }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          MERGED: ${{ github.event.pull_request.merged }}
+          COMMIT: ${{ github.event.pull_request.merge_commit_sha }}
+        run: |
+          [[ "$HEAD_REF" =~ ^acc-catalog/import-([1-9][0-9]*)-[0-9a-f-]{36}$ ]] || exit 1
+          item="${BASH_REMATCH[1]}"
+          jq -cn --argjson id "$item" --arg branch "$HEAD_REF" --argjson merged "$MERGED" --arg sha "$COMMIT" \
+            '{id:$id,branch:$branch,success:$merged,commit_sha:$sha}' |
+          curl --fail --silent --show-error --max-time 20 -o /dev/null \
+            -H "Authorization: Bearer $ACC_CONTENTS_TOKEN" -H 'Content-Type: application/json' --data-binary @- \
+            https://allacontactical-bot.allacontactical.workers.dev/internal/publish-callback

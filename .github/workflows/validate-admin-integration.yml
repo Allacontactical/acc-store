@@ -6,6 +6,8 @@ on:
       - main
     paths:
       - "src/**"
+      - "checkout*.mjs"
+      - ".github/workflows/sync-acc-catalog.yml"
       - "products.json"
       - "vercel.json"
       - "scripts/build-storefront.mjs"
@@ -48,6 +50,8 @@ jobs:
           for path in sorted(pathlib.Path("migrations").glob("*.sql"))[2:]:
               db.executescript(path.read_text())
           db.execute("SELECT order_number, request_id, notification_status FROM guest_orders LIMIT 0")
+          db.execute("SELECT product_id, size, quantity FROM guest_order_size_stock LIMIT 0")
+          assert db.execute("SELECT 1 FROM sqlite_schema WHERE name='guest_orders_reserve_size_stock' AND type='trigger'").fetchone()
           columns = {row[1] for row in db.execute("PRAGMA table_info(import_items)")}
           required = {"quantity", "is_published", "public_product_id", "publish_status", "publish_commit_sha"}
           missing = required - columns
@@ -59,6 +63,10 @@ jobs:
         run: node --input-type=module --check < src/index.js
       - name: Run Prom product mapping regression tests
         run: node --test tests/*.test.mjs
+      - name: Exercise isolated checkout, stock, Telegram and the existing admin
+        run: |
+          npm install --prefix "$RUNNER_TEMP/acc-tests" --no-save --no-package-lock miniflare@5.20261110.0-beta playwright-core@1.58.2
+          ACC_TEST_MODULES="$RUNNER_TEMP/acc-tests/node_modules" ACC_CHROMIUM="$(command -v google-chrome || command -v chromium)" node --test tests/guest-checkout.integration.mjs
       - name: Check admin page JavaScript
         run: |
           node <<'NODE'

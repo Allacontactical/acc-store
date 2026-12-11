@@ -64,7 +64,7 @@ jobs:
       - name: Verify production guest order schema read-only
         run: |
           npx --yes wrangler@4.160.0 d1 execute acc-catalog-db --remote --config wrangler.jsonc \
-            --command "SELECT sequence, order_number, request_id, notification_status FROM guest_orders LIMIT 0"
+            --command "SELECT sequence, order_number, request_id, notification_status FROM guest_orders LIMIT 0; SELECT order_number, product_id, size, quantity FROM guest_order_size_stock LIMIT 0"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       - name: Prepare production Worker secrets file
