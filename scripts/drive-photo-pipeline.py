@@ -21,6 +21,7 @@ R2 = re.compile(r"https://[0-9a-f]{32}\.r2\.cloudflarestorage\.com")
 DRIVE_ID = re.compile(r"[\w-]{10,128}", re.ASCII)
 KEY = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?\.webp")
 MIME = {"JPEG": "image/jpeg", "PNG": "image/png", "WEBP": "image/webp"}
+PRODUCT_FIELDS = ("category", "brand", "model", "sku", "color", "camouflage", "size", "reviewed_by", "evidence")
 LIMIT = 32 * 1024 * 1024
 Image.MAX_IMAGE_PIXELS = 30_000_000
 
@@ -103,8 +104,7 @@ def validate_plan(plan, catalog):
         if product_id in seen or (product_id not in catalog_ids and not re.fullmatch(r"draft:[a-z0-9-]{1,80}", product_id)):
             raise ValueError("Product ID is unknown, invalid or repeated")
         seen.add(product_id)
-        if not all(isinstance(item.get(field), str) and item[field].strip() for field in
-                   ("reviewed_by", "evidence", "category", "brand", "model", "sku", "color", "camouflage", "size")):
+        if not all(isinstance(item.get(field), str) and item[field].strip() for field in PRODUCT_FIELDS):
             raise ValueError("Product/variant and review evidence are required")
         if not 1 <= len(item["photos"]) <= 30 or not any(row["role"] == "original" for row in item["photos"]):
             raise ValueError("At least one original is required")
@@ -172,18 +172,22 @@ def stage(args):
                          "product_id": item["product_id"], "role": photo["role"], "position": position,
                          "r2_key": key, "url": PUBLIC + key, "webp_sha256": body_hash, "size": body_size,
                          "width": dimensions[0], "height": dimensions[1], "state": "staged"})
-    write_json(args.output / "registry.json", {"catalog_sha256": fingerprint, "images": rows})
+    products = [{key: item[key] for key in ("product_id", *PRODUCT_FIELDS)} for item in plan["items"]]
+    write_json(args.output / "registry.json", {"catalog_sha256": fingerprint, "products": products, "images": rows})
     print(f"Staged {len(rows)} references, {len(set(row['r2_key'] for row in rows))} distinct WebP objects. No objects written to R2.")
 
 
 class S3:
-    def __init__(self, endpoint, profile):
+    def __init__(self, endpoint, profile, *, read_only=False):
         if not R2.fullmatch(endpoint):
             raise ValueError("Expected the account R2 S3 endpoint")
+        self.read_only = read_only
         self.command = ["aws", "--profile", profile, "--region", "auto", "--endpoint-url", endpoint,
                         "--output", "json", "--no-cli-pager", "s3api"]
 
     def call(self, verb, *parameters):
+        if verb not in {"list-objects-v2", "get-object"} and (self.read_only or verb != "put-object"):
+            raise ValueError("R2 operation is unavailable for this command")
         result = subprocess.run([*self.command, verb, "--bucket", BUCKET, *parameters],
                                 capture_output=True, text=True, timeout=120)
         if result.returncode:
@@ -219,33 +223,79 @@ def index_store(store):
     return result
 
 
-def verify_and_store(directory, output, store, fetch=get_image):
-    if output.exists():
-        raise ValueError("Verified registry already exists")
+def staged_webp(directory, digest, size):
+    path = directory / "webp" / (digest + ".webp")
+    with path.open("rb") as stream:
+        body = stream.read(LIMIT + 1)
+    if len(body) != size or sha(body) != digest:
+        raise ValueError("Staged WebP SHA-256 or size changed")
+    return path, body
+
+
+def staged_registry(directory):
     registry = read_json(directory / "registry.json")
     sizes = {}
     for row in registry["images"]:
-        digest = row["webp_sha256"]
-        if not re.fullmatch(r"[a-f0-9]{64}", digest) or sizes.get(digest, row["size"]) != row["size"]:
+        digest, size = row["webp_sha256"], row["size"]
+        if not re.fullmatch(r"[a-f0-9]{64}", digest) or sizes.get(digest, size) != size:
             raise ValueError("Invalid staged SHA-256 or inconsistent byte count")
         if digest not in sizes:
-            path = directory / "webp" / (digest + ".webp")
-            with path.open("rb") as stream:
-                body = stream.read(LIMIT + 1)
-            if len(body) != row["size"] or sha(body) != digest:
-                raise ValueError("Staged WebP SHA-256 or size changed")
+            _, body = staged_webp(directory, digest, size)
             inspect(body, ["WEBP"])
-            sizes[digest] = len(body)
+            sizes[digest] = size
+    if not sizes:
+        raise ValueError("Staged registry has no photos")
+    return registry, sizes
+
+
+def index_admin_export(path, fetch=get_image):
+    urls = set(path.read_text(encoding="utf-8-sig").split())
+    if not urls or any(not url.startswith(PUBLIC) or not KEY.fullmatch(url[len(PUBLIC):]) for url in urls):
+        raise ValueError("Use a list of stable ACC photo URLs without query strings or fragments")
+    index = {}
+    for url in sorted(urls):
+        body = fetch(url, "image/webp")
+        inspect(body, ["WEBP"])
+        index.setdefault(sha(body), url[len(PUBLIC):])
+    return index
+
+
+def plan_r2(directory, output, *, store=None, admin_urls=None, fetch=get_image):
+    if output.exists():
+        raise ValueError("Transfer plan already exists")
+    if (store is None) == (admin_urls is None):
+        raise ValueError("Select either the R2 inventory or the admin URL export")
+    registry, sizes = staged_registry(directory)
+    index = index_store(store) if store is not None else index_admin_export(admin_urls, fetch)
+    pending = sizes.keys() - index.keys()
+    summary = {"unique_staged_objects": len(sizes), "exact_matches": len(sizes) - len(pending),
+               "distinct_existing_hashes": len(index)}
+    scope = "r2_inventory" if store is not None else "admin_export_only"
+    if store is not None:
+        summary.update(new_objects=len(pending), new_bytes=sum(sizes[digest] for digest in pending))
+        missing_status = "new_object_candidate"
+    else:
+        summary.update(not_matched_in_export=len(pending))
+        missing_status = "unverified_outside_export"
+    for row in registry["images"]:
+        key = index.get(row["webp_sha256"])
+        row.update(r2_key=key, url=PUBLIC + key if key else None,
+                   state="exact_match" if key else missing_status)
+    registry.update(scope=scope, summary=summary)
+    write_json(output, registry)
+    print(json.dumps(summary))
+
+
+def verify_and_store(directory, output, store, fetch=get_image):
+    if output.exists():
+        raise ValueError("Verified registry already exists")
+    registry, _ = staged_registry(directory)
     index = index_store(store)
     verified = {}
     for row in registry["images"]:
         digest = row["webp_sha256"]
-        path = directory / "webp" / (digest + ".webp")
         if digest not in verified:
-            with path.open("rb") as stream:
-                body = stream.read(LIMIT + 1)
-            if len(body) != row["size"] or sha(body) != digest:
-                raise ValueError("Staged WebP SHA-256 or size changed")
+            path, body = staged_webp(directory, digest, row["size"])
             key = index.get(digest, "sha256-" + digest + ".webp")
             if digest not in index:
                 store.call("put-object", "--key", key, "--body", str(path), "--if-none-match", "*",
@@ -267,6 +317,13 @@ def main():
     for name in ("catalog", "plan", "output"):
         prepare.add_argument(name, type=Path)
     prepare.add_argument("--source-dir", type=Path)
+    compare = sub.add_parser("plan-r2", help="Compare staged bytes with R2 without writing any objects")
+    compare.add_argument("staged", type=Path)
+    compare.add_argument("output", type=Path)
+    source = compare.add_mutually_exclusive_group(required=True)
+    source.add_argument("--endpoint")
+    source.add_argument("--admin-urls", type=Path)
+    compare.add_argument("--profile")
     commit = sub.add_parser("store-approved")
     commit.add_argument("staged", type=Path)
     commit.add_argument("output", type=Path)
@@ -274,9 +331,14 @@ def main():
     commit.add_argument("--profile", required=True)
     commit.add_argument("--approve-r2-write", action="store_true", required=True)
     args = parser.parse_args()
+    if args.command == "plan-r2" and bool(args.endpoint) != bool(args.profile):
+        parser.error("Use --endpoint and --profile together for the read-only R2 inventory")
     try:
         if args.command == "stage":
             stage(args)
+        elif args.command == "plan-r2":
+            store = S3(args.endpoint, args.profile, read_only=True) if args.endpoint else None
+            plan_r2(args.staged, args.output, store=store, admin_urls=args.admin_urls)
         else:
             verify_and_store(args.staged, args.output, S3(args.endpoint, args.profile))
     except urllib.error.HTTPError as error:
