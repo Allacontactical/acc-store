@@ -1,12 +1,12 @@
 name: ACC encrypted Drive photo transfer
 on:
   push:
-    tags: [acc-photo-drive-banner-transfer-20261211]
+    tags: [acc-photo-drive-banner-transfer-20261211-v2]
 permissions:
-  contents: write
+  contents: read
 jobs:
   transfer:
-    if: github.repository == 'Allacontactical/acc-store' && github.ref == 'refs/tags/acc-photo-drive-banner-transfer-20261211'
+    if: github.repository == 'Allacontactical/acc-store' && github.ref == 'refs/tags/acc-photo-drive-banner-transfer-20261211-v2'
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -15,7 +15,7 @@ jobs:
           persist-credentials: false
       - name: Publish only a one-time public key in an audit tag
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ secrets.ACC_CONTENTS_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
