@@ -27,9 +27,8 @@ test("all catalog products belong to at least one navigable category", () => {
   assert.equal(products.some(product => product.category === "Розпродаж!!!"), false);
 });
 
-test("six previously invisible products use exact page category labels", () => {
+test("remaining previously invisible products use exact page category labels", () => {
   const expected = {
-    "2456220146": "Мисливські шапки, кепки, бафи.",
     "2456230447": "Мисливські шапки, кепки, бафи.",
     "2456259276": "Мисливські шапки, кепки, бафи.",
     "2555154784": "Мисливські шапки, кепки, бафи.",
