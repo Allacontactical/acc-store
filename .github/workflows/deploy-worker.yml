@@ -7,6 +7,15 @@ on:
         description: Exact approved commit SHA on main
         required: true
         type: string
+      checkout_mode:
+        description: Preserve production checkout flags or explicitly activate or pause both
+        required: true
+        type: choice
+        default: preserve
+        options:
+          - preserve
+          - activate
+          - pause
 
 concurrency:
   group: allacontactical-production-worker
@@ -97,23 +106,48 @@ jobs:
           curl --fail-with-body --silent --show-error --get "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/getChat" \
             --data-urlencode "chat_id=${ADMIN_TELEGRAM_ID}" \
             | jq -e --arg owner "$ADMIN_TELEGRAM_ID" '.ok and .result.type == "private" and ((.result.id | tostring) == $owner)'
-      - name: Deploy production Worker with secrets in the same version
-        run: |
-          npx --yes wrangler@4.160.0 deploy --config wrangler.jsonc \
-            --var "GUEST_ORDER_ENABLED:${GUEST_ORDER_ENABLED}" \
-            --var "GUEST_ORDER_TELEGRAM_ENABLED:${GUEST_ORDER_TELEGRAM_ENABLED}" \
-            --secrets-file /tmp/acc-production-secrets.json
+      - name: Read the active Worker version and resolve checkout flags
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          GUEST_ORDER_ENABLED: ${{ vars.ACC_GUEST_ORDERS_ENABLED == 'true' && 'true' || 'false' }}
-          GUEST_ORDER_TELEGRAM_ENABLED: ${{ vars.ACC_GUEST_ORDER_TELEGRAM_ENABLED == 'true' && 'true' || 'false' }}
-      - name: Verify production account redirect
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CHECKOUT_MODE: ${{ inputs.checkout_mode }}
+        run: python3 -I ops/worker-release-flags.py prepare
+      - name: Deploy and verify the production Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
         shell: bash
         run: |
+          set -euo pipefail
+          umask 077
+          private=$(mktemp -d)
+          trap 'rm -rf -- "$private"; rm -f -- /tmp/acc-production-secrets.json' EXIT
+          wr() { npx --yes wrangler@4.160.0 "$@" --config wrangler.jsonc; }
+          test "$(python3 -I ops/worker-release-flags.py version)" = "$PREVIOUS_WORKER_VERSION"
+          wr deploy --keep-vars \
+            --var "GUEST_ORDER_ENABLED:${GUEST_ORDER_ENABLED}" \
+            --var "GUEST_ORDER_TELEGRAM_ENABLED:${GUEST_ORDER_TELEGRAM_ENABLED}" \
+            --secrets-file /tmp/acc-production-secrets.json > "$private/deploy.log" 2>&1 || {
+              echo 'Worker deploy failed. Inspect the active version before retrying.'
+              exit 1
+            }
+          expected=$(sed -nE 's/.*Current Version ID: ([a-f0-9-]{36}).*/\1/p' "$private/deploy.log" | tail -1)
+          [[ "$expected" =~ ^[a-f0-9-]{36}$ ]] || { echo 'Deployment did not report its version ID.'; exit 1; }
           base="https://allacontactical-bot.allacontactical.workers.dev"
-          code=$(curl --silent --show-error -D /tmp/acc-account-headers.txt -o /dev/null -w '%{http_code}' "$base/account.html")
-          echo "Account redirect HTTP status: $code"
-          cat /tmp/acc-account-headers.txt
-          test "$code" = "302"
-          grep -qi '^location: https://allacontactical.com.ua/account.html' /tmp/acc-account-headers.txt
-          echo "Worker redirects customers to the same-origin account page."
+          if EXPECTED_WORKER_VERSION="$expected" python3 -I ops/worker-release-flags.py verify &&
+             test "$(curl -sS --max-time 12 -o /dev/null -w '%{http_code} %{redirect_url}' "$base/account.html")" = '302 https://allacontactical.com.ua/account.html' &&
+             test "$(curl -sS --max-time 12 -o /dev/null -w '%{http_code}' "$base/admin/me")" = 403 &&
+             curl -fsS --max-time 12 -o /dev/null -D "$private/cors.headers" -X OPTIONS "$base/orders/guest" \
+               -H 'Origin: https://allacontactical.com.ua' -H 'Access-Control-Request-Method: POST' \
+               -H 'Access-Control-Request-Headers: content-type' &&
+             tr -d '\r' < "$private/cors.headers" | grep -Fxi 'Access-Control-Allow-Origin: https://allacontactical.com.ua'; then
+            exit 0
+          fi
+          if test "$(python3 -I ops/worker-release-flags.py version)" = "$expected" &&
+             wr rollback "$PREVIOUS_WORKER_VERSION" --yes > "$private/rollback.log" 2>&1 &&
+             test "$(python3 -I ops/worker-release-flags.py version)" = "$PREVIOUS_WORKER_VERSION"; then
+            echo "Rolled back to $PREVIOUS_WORKER_VERSION after a failed verification."
+          else
+            echo 'Automatic rollback was skipped or could not be verified. Inspect the active version.'
+          fi
+          exit 1
