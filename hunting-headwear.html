@@ -33,7 +33,6 @@ section{padding:36px 0}.section-head{margin-bottom:20px}h2{font-size:clamp(24px,
 .goog-te-banner-frame,.skiptranslate iframe{display:none!important}
 body{top:0!important}
 
-  .card .product-full-description{margin:0 0 12px;padding:9px 10px;border:1px solid #46503d;border-radius:5px;font-size:14px;overflow-wrap:anywhere}.card .product-full-description summary{color:var(--orange);font-weight:bold;cursor:pointer}.card .product-full-description-text{white-space:pre-line;margin-top:10px;color:var(--muted);overflow-x:auto}.card .product-full-description-text table{border-collapse:collapse;width:100%}.card .product-full-description-text th,.card .product-full-description-text td{padding:6px;border:1px solid #69715f}.card .product-full-description-text ul,.card .product-full-description-text ol{padding-left:20px}
 </style>
 
   <link rel="canonical" href="https://allacontactical.com.ua/hunting-headwear.html">
@@ -85,6 +84,8 @@ body{top:0!important}
   <link rel="stylesheet" href="./product-gallery.css">
   <script src="./product-gallery.js?v=20261114-lightbox2" defer></script>
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+  <link rel="stylesheet" href="./product-description.css">
+  <script src="./product-description.js"></script>
 </head>
 <body>
 <header><div class="wrap nav"><a class="logo" href="./index.html" aria-label="Allacon — на головну" style="display:inline-flex;align-items:center;line-height:0;"><img src="./assets/allacon-approved-logo.jpg" alt="Затверджена емблема Allacon" width="58" height="58" style="display:block;width:58px;height:58px;object-fit:contain;"></a><nav aria-label="Головна навігація"><a href="./catalog.html">Повний каталог</a><a href="./index.html#categories">Категорії</a><a href="#products">Товари</a><a href="./account.html" class="category-cart-link">Кабінет / кошик <span id="categoryCartCount">0</span></a><a href="./index.html#contacts">Контакти</a></nav><div class="language-switcher" role="group" aria-label="Оберіть мову сайту"><button type="button" data-language="uk" aria-pressed="true" title="Українська">UA</button><button type="button" data-language="en" aria-pressed="false" title="English">EN</button><button type="button" data-language="ru" aria-pressed="false" title="Русский">RU</button></div></div></header>
@@ -109,21 +110,6 @@ body{top:0!important}
 <footer><div class="wrap"><strong>ALLACONTACTICAL</strong><br>Одяг та екіпірування для полювання · <a href="https://allacontactical.prom.ua/">Каталог магазину</a> · © 2026 AllaconTactical</div></footer>
 <script>
 (function(){
-function descriptionFragment(source){
-var normalized=String(source||"").replace(/\\</g,"<").replace(/\\>/g,">");
-var parsed=new DOMParser().parseFromString(normalized,"text/html");
-var allowed={P:1,BR:1,UL:1,OL:1,LI:1,STRONG:1,B:1,EM:1,I:1,H3:1,H4:1,HR:1,TABLE:1,THEAD:1,TBODY:1,TFOOT:1,TR:1,TH:1,TD:1};
-function copyChildren(from,to){Array.from(from.childNodes).forEach(function(node){
-if(node.nodeType===Node.TEXT_NODE){var value=node.nodeValue||"",pattern=/\*\*([^*\r\n]+)\*\*/g,match,last=0;while((match=pattern.exec(value))!==null){to.appendChild(document.createTextNode(value.slice(last,match.index)));var bold=document.createElement("strong");bold.textContent=match[1];to.appendChild(bold);last=pattern.lastIndex;}to.appendChild(document.createTextNode(value.slice(last)));return;}
-if(node.nodeType!==Node.ELEMENT_NODE)return;
-var tag=node.tagName;
-if(tag==="SCRIPT"||tag==="STYLE"||tag==="IFRAME"||tag==="OBJECT"||tag==="EMBED"||tag==="SVG"||tag==="FORM")return;
-if(tag==="A"){var href=node.getAttribute("href")||"";if(/^https:\/\//i.test(href)){var a=document.createElement("a");a.href=href;a.rel="noopener noreferrer";a.target="_blank";copyChildren(node,a);to.appendChild(a);}else copyChildren(node,to);return;}
-if(allowed[tag]){var clean=document.createElement(tag.toLowerCase());copyChildren(node,clean);to.appendChild(clean);return;}
-copyChildren(node,to);
-});}
-var result=document.createDocumentFragment();copyChildren(parsed.body,result);return result;
-}
 
 var allowedCategories=["Мисливські шапки, кепки, бафи."];
 
@@ -135,13 +121,7 @@ async function accAddToCart(id,button){var old=button.textContent;button.disable
 
 var grid=document.getElementById("productGrid"),search=document.getElementById("productSearch"),category=document.getElementById("categoryFilter"),count=document.getElementById("catalogCount"),products=[];
 function price(p){var n=Number(p.price);return isFinite(n)?new Intl.NumberFormat("uk-UA",{maximumFractionDigits:0}).format(n)+" грн":"Ціну уточнюйте"}
-function appendCardDescription(body,source){
-var full=descriptionFragment(source),plainBox=document.createElement("div");plainBox.appendChild(full.cloneNode(true));
-var d=(plainBox.textContent||"").replace(/\s+/g," ").trim();if(!d)return;
-var preview=document.createElement("p");preview.className="product-description";preview.textContent=d.length>240?d.slice(0,239).trimEnd()+"…":d;body.appendChild(preview);
-var details=document.createElement("details");details.className="product-full-description";var summary=document.createElement("summary");summary.textContent="Повний опис";details.appendChild(summary);var content=document.createElement("div");content.className="product-full-description-text";content.appendChild(full);details.appendChild(content);body.appendChild(details);
-}
-function card(p){var a=document.createElement("article");a.className="card";a.setAttribute("data-availability-status",p.availability_status||"");a.setAttribute("data-expected-arrival",p.expected_arrival||"");var link=document.createElement("div");var wrap=document.createElement("div");wrap.className="product-image";if(window.ACCProductImages){window.ACCProductImages.renderInto(wrap,p);}else{var img=document.createElement("img");img.src=p.image||"";img.alt=p.title||"Товар AllaconTactical";img.loading="lazy";img.onerror=function(){wrap.style.display="none"};wrap.appendChild(img);}link.appendChild(wrap);a.appendChild(link);var body=document.createElement("div");body.className="card-body";var h=document.createElement("h3");h.textContent=p.title||"Товар AllaconTactical";body.appendChild(h);var c=document.createElement("p");c.textContent=p.category||"";body.appendChild(c);appendCardDescription(body,p.description||p.description_ru||"");var pr=document.createElement("p");pr.className="price";var strong=document.createElement("strong");strong.textContent=price(p);pr.appendChild(strong);body.appendChild(pr);var add=document.createElement("button");add.type="button";add.className="add-to-cart-btn";add.setAttribute("data-category-cart-id",String(p.id));add.textContent="До кошика";body.appendChild(add);var buy=document.createElement("a");buy.className="link";buy.href="https://t.me/Allacontactical_bot";buy.target="_blank";buy.rel="noopener";buy.textContent="Отримати консультацію фахівця";body.appendChild(buy);var prom=document.createElement("a");prom.className="link";prom.href=p.url||"https://allacontactical.prom.ua/";prom.target="_blank";prom.rel="noopener";prom.textContent="Також доступно на Prom.ua →";body.appendChild(prom);a.appendChild(body);return a}
+function card(p){var a=document.createElement("article");a.className="card";a.setAttribute("data-availability-status",p.availability_status||"");a.setAttribute("data-expected-arrival",p.expected_arrival||"");var link=document.createElement("div");var wrap=document.createElement("div");wrap.className="product-image";if(window.ACCProductImages){window.ACCProductImages.renderInto(wrap,p);}else{var img=document.createElement("img");img.src=p.image||"";img.alt=p.title||"Товар AllaconTactical";img.loading="lazy";img.onerror=function(){wrap.style.display="none"};wrap.appendChild(img);}link.appendChild(wrap);a.appendChild(link);var body=document.createElement("div");body.className="card-body";var h=document.createElement("h3");h.textContent=p.title||"Товар AllaconTactical";body.appendChild(h);var c=document.createElement("p");c.textContent=p.category||"";body.appendChild(c);window.ACCProductDescription.render(body,p);var pr=document.createElement("p");pr.className="price";var strong=document.createElement("strong");strong.textContent=price(p);pr.appendChild(strong);body.appendChild(pr);var add=document.createElement("button");add.type="button";add.className="add-to-cart-btn";add.setAttribute("data-category-cart-id",String(p.id));add.textContent="До кошика";body.appendChild(add);var buy=document.createElement("a");buy.className="link";buy.href="https://t.me/Allacontactical_bot";buy.target="_blank";buy.rel="noopener";buy.textContent="Отримати консультацію фахівця";body.appendChild(buy);var prom=document.createElement("a");prom.className="link";prom.href=p.url||"https://allacontactical.prom.ua/";prom.target="_blank";prom.rel="noopener";prom.textContent="Також доступно на Prom.ua →";body.appendChild(prom);a.appendChild(body);return a}
 function render(){var q=(search.value||"").toLocaleLowerCase("uk-UA").trim(),sel=category.value;var list=products.filter(function(p){return allowedCategories.indexOf(p.category)!==-1&&((p.title||"")+" "+(p.category||"")).toLocaleLowerCase("uk-UA").indexOf(q)!==-1&&(!sel||p.category===sel)});grid.textContent="";if(!list.length){var e=document.createElement("p");e.className="muted";e.textContent="У цій категорії за вашим запитом товарів не знайдено.";grid.appendChild(e)}else{var f=document.createDocumentFragment();list.forEach(function(p){f.appendChild(card(p))});grid.appendChild(f)}count.textContent="Показано товарів: "+list.length+" із "+products.length}
 fetch("./products.json").then(function(r){if(!r.ok)throw new Error("catalog");return r.json()}).then(function(data){products=Array.isArray(data)?data.filter(function(p){return p.hidden!==true&&allowedCategories.indexOf(p.category)!==-1}):[];var names=[];products.forEach(function(p){if(p.category&&names.indexOf(p.category)===-1)names.push(p.category)});names.sort(function(a,b){return a.localeCompare(b,"uk")});names.forEach(function(n){var o=document.createElement("option");o.value=n;o.textContent=n;category.appendChild(o)});render()}).catch(function(){grid.textContent="";var e=document.createElement("p");e.className="muted";e.textContent="Не вдалося завантажити каталог. Відкрийте магазин на Prom.ua.";grid.appendChild(e);count.textContent="Каталог тимчасово недоступний"});
 grid.addEventListener("click",function(e){var b=e.target.closest("[data-category-cart-id]");if(b)accAddToCart(b.getAttribute("data-category-cart-id"),b)});accCartCount();search.addEventListener("input",render);category.addEventListener("change",render)
