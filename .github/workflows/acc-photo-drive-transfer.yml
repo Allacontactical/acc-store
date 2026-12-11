@@ -1,37 +1,41 @@
 name: ACC encrypted Drive photo transfer
 on:
   push:
-    tags: [acc-photo-drive-banner-transfer-20261211-v2]
+    tags: [acc-photo-drive-banner-transfer-20261211-v3]
 permissions:
   contents: read
 jobs:
+  key:
+    if: github.repository == 'Allacontactical/acc-store' && github.ref == 'refs/tags/acc-photo-drive-banner-transfer-20261211-v3'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    outputs:
+      sealed: ${{ steps.ephemeral.outputs.sealed }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install --disable-pip-version-check cryptography==46.0.5
+      - name: Print the public half of the one-time key
+        id: ephemeral
+        env:
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.ACC_R2_SECRET_ACCESS_KEY || secrets.R2_SECRET_ACCESS_KEY || secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY || secrets.AWS_SECRET_ACCESS_KEY }}
+        run: python3 ops/photo-drive-ephemeral-key.py create
   transfer:
-    if: github.repository == 'Allacontactical/acc-store' && github.ref == 'refs/tags/acc-photo-drive-banner-transfer-20261211-v2'
+    needs: key
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Publish only a one-time public key in an audit tag
-        env:
-          GH_TOKEN: ${{ secrets.ACC_CONTENTS_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          openssl genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "$RUNNER_TEMP/photo-transfer-key.pem" 2>/dev/null
-          openssl pkey -in "$RUNNER_TEMP/photo-transfer-key.pem" -pubout -out "$RUNNER_TEMP/photo-transfer-public.pem"
-          tag=acc-photo-drive-banner-public-key-20261211
-          tagid=$(gh api "repos/$GITHUB_REPOSITORY/git/tags" -f tag="$tag" -F message=@"$RUNNER_TEMP/photo-transfer-public.pem" -f type=commit -f object="$GITHUB_SHA" --jq .sha)
-          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$tagid" --silent
       - run: python3 -m pip install --disable-pip-version-check boto3==1.42.17 Pillow==12.2.0 numpy==2.4.3 cryptography==46.0.5
-      - name: Receive the sealed photo without reading any private Drive links
+      - name: Receive the sealed photo
         shell: bash
         run: |
           set -euo pipefail
           umask 077
-          ref=refs/tags/acc-photo-drive-banner-sealed-input-20261211
+          ref=refs/tags/acc-photo-drive-banner-sealed-input-20261211-v3
           for ((i=0; i<90; i++)); do
             if git fetch --quiet --depth=1 origin "$ref" 2>/dev/null; then
               git show FETCH_HEAD:ops/photo-transfer.enc > "$RUNNER_TEMP/photo-transfer.enc"
@@ -47,4 +51,7 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.ACC_R2_ACCESS_KEY_ID || secrets.R2_ACCESS_KEY_ID || secrets.CLOUDFLARE_R2_ACCESS_KEY_ID || secrets.AWS_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.ACC_R2_SECRET_ACCESS_KEY || secrets.R2_SECRET_ACCESS_KEY || secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY || secrets.AWS_SECRET_ACCESS_KEY }}
           AWS_EC2_METADATA_DISABLED: "true"
-        run: python3 ops/photo-r2-drive-upload.py
+          SEALED_PRIVATE_KEY: ${{ needs.key.outputs.sealed }}
+        run: |
+          python3 ops/photo-drive-ephemeral-key.py open
+          python3 ops/photo-r2-drive-upload.py
