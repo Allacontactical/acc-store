@@ -1,0 +1,36 @@
+name: ACC live FINNHUNT and admin access audit
+on:
+  push:
+    tags: [acc-admin-stock-live-81]
+permissions:
+  contents: read
+jobs:
+  audit:
+    if: github.repository == 'Allacontactical/acc-store' && github.ref == 'refs/tags/acc-admin-stock-live-81'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - name: Verify the live catalog and existing admin
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsS --max-time 20 https://allacontactical.com.ua/products.json -o live.json
+          jq -e '[.[] | select((.id | tostring) == "9000000000000294")] | length == 1 and (.[0] | .price == 13700 and (.quantity | tostring) == "1" and .availability_status == "in_stock" and (.description | contains("Розмір: XL")))' live.json
+          jq '.[]|select((.id | tostring) == "9000000000000294")|{id,title,price,quantity,availability_status}' live.json
+          curl -fsS --max-time 20 https://allacontactical-bot.allacontactical.workers.dev/admin.html -o admin.html
+          printf 'Live admin size editor present: '
+          if grep -q 'id="catalogEditSizes"' admin.html; then echo yes; else echo no; fi
+          test "$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' https://allacontactical-bot.allacontactical.workers.dev/admin/me)" = 403
+      - name: Validate that the existing identity can reach the pull request endpoint
+        if: always()
+        env:
+          ACC_CONTENTS_TOKEN: ${{ secrets.ACC_CONTENTS_TOKEN }}
+        run: |
+          test -n "$ACC_CONTENTS_TOKEN"
+          # Identical source and destination make creation impossible; only inspect the HTTP response.
+          status=$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' \
+            -H "Authorization: Bearer $ACC_CONTENTS_TOKEN" -H 'Content-Type: application/json' \
+            --data '{"title":"ACC capability check","head":"main","base":"main"}' \
+            https://api.github.com/repos/Allacontactical/acc-store/pulls)
+          echo "Pull request permission probe HTTP $status"
+          test "$status" = 422
