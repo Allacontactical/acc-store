@@ -1,0 +1,33 @@
+name: ACC unified storefront acceptance
+on:
+  push:
+    branches: [test/unified-storefront-acceptance]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install isolated test dependencies
+        run: |
+          npm install --prefix "$RUNNER_TEMP/acc-tests" playwright-core miniflare
+          "$RUNNER_TEMP/acc-tests/node_modules/.bin/playwright-core" install --with-deps chromium
+          echo "ACC_TEST_MODULES=$RUNNER_TEMP/acc-tests/node_modules" >> "$GITHUB_ENV"
+          echo "ACC_CHROMIUM=$(node -e "console.log(require('$RUNNER_TEMP/acc-tests/node_modules/playwright-core').chromium.executablePath())")" >> "$GITHUB_ENV"
+      - name: Build and check public assets
+        run: |
+          node scripts/build-storefront.mjs
+          test -f dist/product-description.js
+          test -f dist/product-description.css
+          test -f dist/checkout.html
+          test -f dist/checkout.mjs
+      - name: Desktop and mobile description tests
+        run: node --test tests/product-descriptions.browser.mjs
+      - name: Isolated guest checkout integration
+        if: always()
+        run: node --test tests/guest-checkout.integration.mjs
