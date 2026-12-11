@@ -7,7 +7,7 @@ const output = join(root, "dist");
 const pagesAndImages = /\.(?:html|jpe?g|png|webp|svg)$/i;
 const storefrontFiles = new Set([
   "availability.css", "availability.js", "checkout-rules.mjs", "checkout.css", "checkout.mjs",
-  "product-gallery.css", "product-gallery.js", "products.json", "robots.txt", "sitemap.xml"
+  "product-description.css", "product-description.js", "product-gallery.css", "product-gallery.js", "products.json", "robots.txt", "sitemap.xml"
 ]);
 
 await rm(output, { recursive: true, force: true });
