@@ -1,0 +1,61 @@
+name: ACC production catalog and D1 backup
+on:
+  push:
+    tags: [acc-admin-prod-backup-20261211]
+permissions:
+  contents: read
+jobs:
+  backup:
+    if: github.repository == 'Allacontactical/acc-store' && github.ref == 'refs/tags/acc-admin-prod-backup-20261211'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify public catalog and export production D1
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          WRANGLER_SEND_METRICS: "false"
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          private=$(mktemp -d)
+          trap 'rm -rf -- "$private"' EXIT
+          curl -fsS --max-time 20 https://allacontactical.com.ua/products.json -o "$private/products.json"
+          printf '%s  %s\n' 4052abf2ccffc7bd72b2e069b27ce1ba7e811fcc936f91b2a170f0639f20e29c "$private/products.json" | sha256sum -c
+          cmp products.json "$private/products.json"
+          node -e 'const {d1_databases:[db]}=JSON.parse(require("node:fs").readFileSync("wrangler.jsonc")); if(db.database_name!=="acc-catalog-db"||db.database_id!=="506eb009-1462-4ff6-a781-1404e9aecf59")process.exit(1)'
+          wr() { npx --yes wrangler@4.160.0 "$@" --config wrangler.jsonc; }
+          wr d1 time-travel info acc-catalog-db --json > "$private/time-travel.json" 2>"$private/info.log" || { echo 'D1 bookmark lookup failed'; exit 1; }
+          wr d1 export acc-catalog-db --remote --skip-confirmation --output "$private/d1.sql" >"$private/export.log" 2>&1 || { echo 'D1 export failed'; exit 1; }
+          python3 - "$private" <<'PY'
+          import collections, json, pathlib, sqlite3, sys
+          root = pathlib.Path(sys.argv[1])
+          assert json.loads((root/'time-travel.json').read_text())['bookmark']
+          catalog = json.loads((root/'products.json').read_text())
+          refs = {u for p in catalog for u in [p.get('image'),*p.get('images',[])] if u}
+          assert len(catalog)==276 and len(refs)==1204 and 'prom.ua' not in (root/'products.json').read_text().lower()
+          with sqlite3.connect(':memory:') as db:
+              db.executescript((root/'d1.sql').read_text())
+              assert db.execute('PRAGMA integrity_check').fetchall()==[('ok',)]
+              names={r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+              assert {'guest_orders','users','sessions','import_items','d1_migrations'} <= names
+              db.execute("SELECT order_number,notification_status,request_id FROM guest_orders LIMIT 0")
+              migrations=[r[0] for r in db.execute("SELECT name FROM d1_migrations ORDER BY id")]
+              assert any(n.startswith('0007') for n in migrations)
+              print('Backup restored into isolated SQLite; integrity OK; database and catalog verified; journal:',migrations)
+          PY
+          tar -czf "$private/verified.tar.gz" -C "$private" d1.sql time-travel.json products.json
+          mkdir -p "$RUNNER_TEMP/acc-sealed"
+          node ops/seal-acc-backup.cjs "$private/verified.tar.gz" ops/acc-admin-d1-backup-public.pem "$RUNNER_TEMP/acc-sealed/acc-admin-d1-backup.enc"
+          sha256sum "$RUNNER_TEMP/acc-sealed/acc-admin-d1-backup.enc"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: acc-admin-production-backup-encrypted
+          path: ${{ runner.temp }}/acc-sealed/acc-admin-d1-backup.enc
+          if-no-files-found: error
+          retention-days: 30
+          compression-level: 0
