@@ -28,3 +28,27 @@ export function normalizePhone(value) {
   if (/^0\d{9}$/.test(digits)) return "+38" + digits;
   return /^380\d{9}$/.test(digits) ? "+" + digits : null;
 }
+
+export function parseSizeStock(value) {
+  if (!Array.isArray(value) || value.length > 30) return null;
+  const names = new Set();
+  const sizes = [];
+  for (const entry of value) {
+    const size = normalizeSize(entry?.size);
+    if (!size || size.length > MAX_SIZE || /[\p{Cc}\p{Cf}]/u.test(size) || names.has(size) ||
+        !Number.isInteger(entry.quantity) || entry.quantity < 0 || entry.quantity > 9999) return null;
+    names.add(size);
+    sizes.push({ size, quantity: entry.quantity });
+  }
+  return sizes;
+}
+
+export function stockKey(product, item) {
+  return JSON.stringify([item.id, Array.isArray(product?.size_stock) ? item.size : ""]);
+}
+
+export function sizeQuantityLimit(product, size) {
+  if (!Array.isArray(product?.size_stock)) return quantityLimit(product);
+  const variant = parseSizeStock(product.size_stock)?.find(entry => entry.size === size);
+  return variant ? Math.min(variant.quantity, MAX_QUANTITY) : 0;
+}

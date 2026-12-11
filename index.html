@@ -660,6 +660,7 @@
   <script type="module" src="./checkout.mjs"></script>
   <link rel="stylesheet" href="./product-description.css">
   <script src="./product-description.js"></script>
+  <script src="./catalog-data.js"></script>
 </head>
 
 <body>
@@ -1092,7 +1093,7 @@ var result=document.createDocumentFragment();copyChildren(parsed.body,result);re
         return article;
       }
 
-      fetch("./products.json?v=20261020")
+      window.accFetchCatalog()
         .then(function (response) {
           if (!response.ok) throw new Error("Не вдалося завантажити каталог");
           return response.json();
