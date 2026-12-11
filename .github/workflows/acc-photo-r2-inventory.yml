@@ -1,0 +1,23 @@
+name: ACC R2 photo provenance
+on:
+  push:
+    tags: [acc-photo-r2-inventory-20261211]
+permissions:
+  contents: read
+jobs:
+  inventory:
+    if: github.repository == 'Allacontactical/acc-store' && github.ref == 'refs/tags/acc-photo-r2-inventory-20261211'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: python3 -m pip install --disable-pip-version-check boto3==1.42.17
+      - name: List and check R2 provenance without altering objects
+        env:
+          R2_ACCOUNT: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID || vars.R2_ACCOUNT_ID || secrets.R2_ACCOUNT_ID }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.ACC_R2_ACCESS_KEY_ID || secrets.R2_ACCESS_KEY_ID || secrets.CLOUDFLARE_R2_ACCESS_KEY_ID || secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.ACC_R2_SECRET_ACCESS_KEY || secrets.R2_SECRET_ACCESS_KEY || secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY || secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_EC2_METADATA_DISABLED: "true"
+        run: python3 ops/photo-r2-inventory.py
