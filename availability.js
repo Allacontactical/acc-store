@@ -4,19 +4,27 @@
     in_stock: "В наличии",
     expected: "Ожидается",
     out_of_stock: "Нет в наличии",
-    preorder: "Под заказ"
+    preorder: "Під замовлення"
   };
   var messages = {
     expected: "Новая партия уже в пути. Уточните дату поступления у консультанта ACC.",
     out_of_stock: "Сейчас товара нет в наличии. Уточните возможность повторного поступления.",
-    preorder: "Эту модель можно запросить под заказ. Уточните условия у консультанта ACC.",
+    preorder: "Уточніть наявність і термін постачання у консультанта ACC.",
     in_stock: "Товар в наличии. Перед заказом уточните доступный размер и актуальные детали."
   };
   var contactUrl = "https://t.me/Allacontactical_bot";
 
   function enhanceCard(card) {
     var status = card.getAttribute("data-availability-status");
-    if (!status || !labels[status] || card.querySelector(".availability-badge")) return;
+    if (!status || !Object.prototype.hasOwnProperty.call(labels, status)) {
+      // Legacy import markers are neither confirmed stock nor delivery promises.
+      var availability = card.querySelector(".availability");
+      if (availability && /^(?:\+|\d+)$/.test(availability.textContent.trim())) {
+        availability.textContent = "Уточніть наявність і термін відправлення";
+      }
+      return;
+    }
+    if (card.querySelector(".availability-badge")) return;
     var body = card.querySelector(".card-body") || card;
     var badge = document.createElement("span");
     badge.className = "availability-badge";
@@ -38,13 +46,17 @@
     else body.appendChild(message);
 
     if (status === "expected" || status === "out_of_stock" || status === "preorder") {
-      var action = document.createElement("a");
-      action.className = "availability-action";
+      // checkout-rules.mjs rejects these statuses. Keep one Telegram CTA
+      // where the cart button would have been, and preserve telephone links.
+      var add = card.querySelector("[data-acc-add]");
+      var action = body.querySelector(':scope > .contact-actions > a[href="' + contactUrl + '"], :scope > a.link[href="' + contactUrl + '"]') || document.createElement("a");
+      action.classList.add("availability-action", "buy");
       action.href = contactUrl;
       action.target = "_blank";
       action.rel = "noopener";
-      action.textContent = status === "expected" ? "Уточнить поступление" : "Уточнить у специалиста ACC";
-      body.appendChild(action);
+      action.textContent = status === "preorder" ? "Уточнити умови передзамовлення в Telegram" : "Уточнити надходження в Telegram";
+      if (add) add.replaceWith(action);
+      else if (!action.parentNode) body.appendChild(action);
     }
   }
 
