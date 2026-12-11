@@ -1,0 +1,52 @@
+name: Verify the released ACC admin and mobile storefront
+on:
+  push:
+    tags: [acc-admin-live-check-20261211]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'Allacontactical/acc-store' && github.ref == 'refs/tags/acc-admin-live-check-20261211'
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Wait for Worker and Pages and verify catalog integrity
+        shell: bash
+        run: |
+          set -euo pipefail
+          worker=https://allacontactical-bot.allacontactical.workers.dev
+          site=https://allacontactical.com.ua
+          ready=false
+          for i in {1..95}; do
+            if curl -fsS --max-time 10 "$site/catalog-data.js?acc-release=20261211" -o catalog-data.js &&
+               grep -Fq 'workers.dev/catalog/products' catalog-data.js &&
+               curl -fsS --max-time 10 "$worker/catalog/products" -o live-catalog.json &&
+               curl -fsS --max-time 10 "$site/products.json" -o static-catalog.json &&
+               jq -es '.[0]==.[1]' live-catalog.json static-catalog.json >/dev/null; then
+              ready=true
+              break
+            fi
+            sleep 8
+          done
+          test "$ready" = true
+          jq -e 'length==276 and ([.[] | .image, .images[]?] | map(select(.!=null)) | unique | length==1204)' live-catalog.json
+          if grep -qiF 'prom.ua' live-catalog.json; then exit 1; fi
+          jq -e '[.[] | select((.id|tostring)=="9000000000000294") | select(.size_stock==[{size:"XL",quantity:1}] and .price==13700)] | length==1' live-catalog.json
+          python3 - <<'PY'
+          import concurrent.futures, collections, json, subprocess
+          catalog=json.load(open('live-catalog.json'))
+          urls=sorted({u for p in catalog for u in [p.get('image'),*p.get('images',[])] if u})
+          def check(url):
+              return subprocess.check_output(['curl','-fsS','--head','--max-time','12','--retry','2','-o','/dev/null','-w','%{http_code}|%{content_type}',url],text=True)
+          with concurrent.futures.ThreadPoolExecutor(max_workers=18) as pool:
+              totals=collections.Counter(pool.map(check,urls))
+          assert sum(totals.values())==1204 and all(k.startswith('200|image/') for k in totals)
+          print("LIVE_IMAGE_CHECK",dict(totals))
+          PY
+      - name: Use the production mobile site without submitting an order
+        run: |
+          npm install --prefix "$RUNNER_TEMP/acc-browser" --no-save --no-package-lock playwright-core@1.58.2
+          CHROME_TOOLS="$RUNNER_TEMP/acc-browser" CHROME_BINARY="$(command -v google-chrome || command -v chromium)" node ops/acc-admin-live-check.cjs
