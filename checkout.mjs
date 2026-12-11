@@ -73,7 +73,7 @@ export function importAccountCart(userId, counts) {
 
 function getCatalog(refresh = false) {
   if (refresh || !catalogPromise) {
-    catalogPromise = fetch("./products.json", { cache: "no-cache" }).then(async response => {
+    catalogPromise = window.accFetchCatalog().then(async response => {
       if (!response.ok) throw new Error("catalog");
       const data = await response.json();
       if (!Array.isArray(data)) throw new Error("catalog");
