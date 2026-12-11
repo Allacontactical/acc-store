@@ -400,28 +400,6 @@
 
     .products .card-body { padding: 22px; }
 
-    .products .product-full-description {
-      margin: 10px 0;
-      padding: 10px 12px;
-      border: 1px solid rgba(185, 189, 178, 0.28);
-      border-radius: 7px;
-      color: var(--text);
-      font-size: 13px;
-    }
-
-    .products .product-full-description summary {
-      cursor: pointer;
-      color: var(--orange);
-      font-weight: 700;
-    }
-
-    .products .product-full-description-text {
-      white-space: pre-line;
-      line-height: 1.55;
-      color: var(--muted);
-      margin: 10px 0 0;
-    }
-
     .products .card h3 {
       color: #f4f2eb;
       font-size: 20px;
@@ -662,6 +640,8 @@
   <link rel="stylesheet" href="./product-gallery.css">
   <script src="./product-gallery.js?v=20261114-lightbox2" defer></script>
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+  <link rel="stylesheet" href="./product-description.css">
+  <script src="./product-description.js"></script>
 </head>
 
 <body>
@@ -989,36 +969,6 @@
         "2456327934", "2875446129", "3231781127", "3140736394"
       ];
 
-      function currentLanguage() {
-        var match = document.cookie.match(/googtrans=([^;]+)/);
-        if (!match) return "uk";
-        var parts = match[1].split("/");
-        var language = parts[parts.length - 1];
-        return ["uk", "en", "ru"].indexOf(language) !== -1 ? language : "uk";
-      }
-
-      function productDescription(product) {
-        var language = currentLanguage();
-        if (language === "ru" && product.description_ru) return product.description_ru;
-        return product.description || product.description_ru || "";
-      }
-
-      function descriptionFragment(source){
-var normalized=String(source||"").replace(/\\</g,"<").replace(/\\>/g,">");
-var parsed=new DOMParser().parseFromString(normalized,"text/html");
-var allowed={P:1,BR:1,UL:1,OL:1,LI:1,STRONG:1,B:1,EM:1,I:1,H3:1,H4:1,HR:1,TABLE:1,THEAD:1,TBODY:1,TFOOT:1,TR:1,TH:1,TD:1};
-function copyChildren(from,to){Array.from(from.childNodes).forEach(function(node){
-if(node.nodeType===Node.TEXT_NODE){var value=node.nodeValue||"",pattern=/\*\*([^*\r\n]+)\*\*/g,match,last=0;while((match=pattern.exec(value))!==null){to.appendChild(document.createTextNode(value.slice(last,match.index)));var bold=document.createElement("strong");bold.textContent=match[1];to.appendChild(bold);last=pattern.lastIndex;}to.appendChild(document.createTextNode(value.slice(last)));return;}
-if(node.nodeType!==Node.ELEMENT_NODE)return;
-var tag=node.tagName;
-if(tag==="SCRIPT"||tag==="STYLE"||tag==="IFRAME"||tag==="OBJECT"||tag==="EMBED"||tag==="SVG"||tag==="FORM")return;
-if(tag==="A"){var href=node.getAttribute("href")||"";if(/^https:\/\//i.test(href)){var a=document.createElement("a");a.href=href;a.rel="noopener noreferrer";a.target="_blank";copyChildren(node,a);to.appendChild(a);}else copyChildren(node,to);return;}
-if(allowed[tag]){var clean=document.createElement(tag.toLowerCase());copyChildren(node,clean);to.appendChild(clean);return;}
-copyChildren(node,to);
-});}
-var result=document.createDocumentFragment();copyChildren(parsed.body,result);return result;
-}
-
       function formatPrice(product) {
         var price = Number(product.price);
         if (!isFinite(price)) return "Ціну уточнюйте";
@@ -1060,28 +1010,7 @@ var result=document.createDocumentFragment();copyChildren(parsed.body,result);re
         categoryText.textContent = product.category || "Екіпірування";
         body.appendChild(categoryText);
 
-        var rawDescription = productDescription(product);
-        var plainBox = document.createElement("div"); plainBox.appendChild(descriptionFragment(rawDescription));
-        var descriptionText = (plainBox.textContent || "").replace(/[\t\r\n ]+/g, " ").trim();
-        if (descriptionText) {
-          var description = document.createElement("p");
-          description.className = "product-description";
-          description.textContent = descriptionText.length > 240
-            ? descriptionText.slice(0, 239).trim() + "…"
-            : descriptionText;
-          body.appendChild(description);
-
-          var fullDescription = document.createElement("details");
-          fullDescription.className = "product-full-description";
-          var fullSummary = document.createElement("summary");
-          fullSummary.textContent = "Повний опис";
-          fullDescription.appendChild(fullSummary);
-          var fullText = document.createElement("div");
-          fullText.className = "product-full-description-text";
-          fullText.appendChild(descriptionFragment(rawDescription));
-          fullDescription.appendChild(fullText);
-          body.appendChild(fullDescription);
-        }
+        window.ACCProductDescription.render(body, product);
 
         var priceLine = document.createElement("p");
         var strong = document.createElement("strong");
