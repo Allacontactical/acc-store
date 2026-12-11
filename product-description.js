@@ -7,6 +7,7 @@
   const summaryLimit = 240;
 
   function appendInline(parent, text) {
+    text = text.replace(/\\\*/g, "*");
     const strongPattern = /\*\*([^*\r\n]+)\*\*/g;
     let position = 0;
     for (const match of text.matchAll(strongPattern)) {
@@ -103,6 +104,12 @@
     return parts.join("").replace(/\s+/g, " ").trim();
   }
 
+  function shorten(characters) {
+    const cut = characters.slice(0, summaryLimit - 1).join("");
+    const boundary = cut.lastIndexOf(" ");
+    return (boundary > 144 ? cut.slice(0, boundary) : cut).trimEnd() + "…";
+  }
+
   function render(container, product) {
     const russian = /(?:^|;\s*)googtrans=[^;]*\/ru(?:;|$)/.test(document.cookie);
     const source = (russian && product.description_ru) || product.description || product.description_ru;
@@ -114,7 +121,7 @@
     const preview = document.createElement("p");
     preview.className = "product-description";
     preview.textContent = characters.length > summaryLimit
-      ? characters.slice(0, summaryLimit - 1).join("").trimEnd() + "…"
+      ? shorten(characters)
       : text;
 
     const details = document.createElement("details");
