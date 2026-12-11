@@ -2,12 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
+import { parseSizeStock } from "../checkout-rules.mjs";
 
 const source = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8");
 const start = source.indexOf("function buildPublishedProduct(item) {");
-const end = source.indexOf("\nasync function dispatchCatalogPublish", start);
+const end = source.indexOf("\nfunction isSafe281ImportBatch", start);
 assert.ok(start >= 0 && end > start, "buildPublishedProduct must exist in src/index.js");
-const sandbox = {};
+const sandbox = { parseSizeStock };
 vm.runInNewContext(source.slice(start, end) + "\nglobalThis.buildPublishedProduct = buildPublishedProduct;", sandbox);
 const buildPublishedProduct = sandbox.buildPublishedProduct;
 const plain = value => JSON.parse(JSON.stringify(value));
@@ -61,7 +62,7 @@ test("bulk approval is restricted to the exact complete 281-item ACC batch", () 
   const isSafe = (() => {
     const start = source.indexOf("function isSafe281ImportBatch(batch, itemCount) {");
     const end = source.indexOf("\n}\n", start) + 2;
-    const sandbox = {};
+    const sandbox = { parseSizeStock };
     vm.runInNewContext(source.slice(start, end) + "\nglobalThis.check = isSafe281ImportBatch;", sandbox);
     return sandbox.check;
   })();

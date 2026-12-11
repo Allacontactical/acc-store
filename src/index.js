@@ -1,4 +1,6 @@
-import { createGuestOrder, adminGuestOrders } from "./guest-orders.mjs";
+import { articleFor, catalogInsert, catalogUpdate, isCatalogImage, listCatalog, loadCatalog, readCatalogCard, withoutCatalogRevision } from "./catalog.mjs";
+import { parseSizeStock } from "../checkout-rules.mjs";
+import { createGuestOrder, adminGuestOrders, catalogSizeStock, remainingStock } from "./guest-orders.mjs";
 
 const SITE_ORIGINS = new Set([
   "https://allacontactical.com.ua",
@@ -263,7 +265,6 @@ function buildPublishedProduct(item) {
   if (Number.isFinite(parsedPrice)) product.price = parsedPrice;
   if (category) product.category = category;
   if (images.length) { product.image = images[0]; product.images = images; }
-  if (item.prom_url) product.url = item.prom_url;
   if (availability) product.availability = availability;
   // Prom exports use Опис_укр for Ukrainian text and Опис for Russian text.
   // Keep legacy aliases for older/manual imports without overwriting source values.
@@ -275,30 +276,18 @@ function buildPublishedProduct(item) {
   if (brand) product.brand = brand;
   // Quantity is retained as supplied; blank stays blank and is not converted to zero.
   if (item.quantity !== "" && item.quantity != null) product.quantity = String(item.quantity);
-  product.availability_status = /очіку|ожида|expected/.test(availabilityLower) ? "expected" : "";
+  if (/очіку|ожида|expected/.test(availabilityLower)) product.availability_status = "expected";
+  else if (/під замовлення|под заказ|preorder/.test(availabilityLower)) product.availability_status = "preorder";
+  else if (/^(?:в наявності|в наличии)$/.test(availabilityLower)) product.availability_status = "in_stock";
+  else product.availability_status = "";
+  const sizes = parseSizeStock(raw.acc_size_stock ?? []);
+  if (sizes?.length) {
+    product.size_stock = sizes;
+    product.quantity = String(sizes.reduce((total, variant) => total + variant.quantity, 0));
+  }
   return product;
 }
-async function dispatchCatalogPublish(env, item, product) {
-  const token = env.ACC_CONTENTS_TOKEN;
-  if (!token) throw new Error("Не настроен секрет ACC_CONTENTS_TOKEN для публикации в каталог.");
-  const response = await fetch("https://api.github.com/repos/Allacontactical/acc-store/actions/workflows/publish-acc-product.yml/dispatches", {
-    method: "POST",
-    headers: { "Accept": "application/vnd.github+json", "Authorization": "Bearer " + token,
-      "User-Agent": "AllaconTactical-ACC-Catalog-Publisher",
-      "X-GitHub-Api-Version": "2022-11-28", "Content-Type": "application/json" },
-    body: JSON.stringify({ ref: "main", inputs: { diagnostic: "false", item_id: String(item.id), product_json: JSON.stringify(product) } })
-  });
-  if (response.status !== 204) {
-    const responseText = await response.text().catch(() => "");
-    let detail = {};
-    try { detail = responseText ? JSON.parse(responseText) : {}; } catch {}
-    const message = String(detail.message || responseText || "empty response").replace(/\s+/g, " ").slice(0, 400);
-    const requestId = response.headers.get("x-github-request-id");
-    const acceptedPermissions = response.headers.get("x-accepted-github-permissions");
-    const diagnostics = [message, requestId ? "request_id=" + requestId : "", acceptedPermissions ? "required_permissions=" + acceptedPermissions : ""].filter(Boolean).join("; ");
-    throw new Error("GitHub workflow dispatch " + response.status + ": " + diagnostics);
-  }
-}
+
 
 function isSafe281ImportBatch(batch, itemCount) {
   return Boolean(batch &&
@@ -309,65 +298,34 @@ function isSafe281ImportBatch(batch, itemCount) {
     batch.status === "ready");
 }
 
-const CATALOG_CONTENTS_URL = "https://api.github.com/repos/Allacontactical/acc-store/contents/products.json";
-
-function catalogGitHubHeaders(env) {
-  return {
-    Accept: "application/vnd.github+json",
-    Authorization: "Bearer " + env.ACC_CONTENTS_TOKEN,
-    "User-Agent": "AllaconTactical-ACC-Catalog-Publisher",
-    "X-GitHub-Api-Version": "2022-11-28"
-  };
-}
-
-async function readCatalogForAdmin(headers) {
-  const response = await fetch(CATALOG_CONTENTS_URL + "?ref=main", {
-    headers: { ...headers, Accept: "application/vnd.github.object+json" },
-    cache: "no-store"
-  });
-  if (!response.ok) throw new Error("Не удалось прочитать каталог GitHub (HTTP " + response.status + ")");
-  const { sha } = await response.json();
-  if (!/^[a-f0-9]{40}$/.test(sha || "")) throw new Error("GitHub не вернул версию каталога");
-
-  // A blob URL pins the raw contents to the same SHA used by the update.
-  const blobUrl = "https://api.github.com/repos/Allacontactical/acc-store/git/blobs/" + sha;
-  const blob = await fetch(blobUrl, { headers: { ...headers, Accept: "application/vnd.github.raw+json" } });
-  if (!blob.ok) throw new Error("Не удалось загрузить каталог GitHub (HTTP " + blob.status + ")");
-  const products = await blob.json();
-  if (!Array.isArray(products)) throw new Error("Формат каталога GitHub изменился");
-  return { sha, products };
-}
-
 async function handleCatalogProduct(request, env, url) {
- if (!env.ACC_CONTENTS_TOKEN) return json({error:"Не настроен доступ к каталогу GitHub"},503);
- const headers = catalogGitHubHeaders(env);
  try {
   if (request.method === "GET") {
    const id = url.searchParams.get("id") || "";
    if (!/^[0-9]{1,20}$/.test(id)) return json({error:"Некорректный ID"},400);
-   const {sha,products} = await readCatalogForAdmin(headers);
-   const matches = products.filter(p => String(p.id) === id);
-   if (matches.length !== 1) return json({error:matches.length?"Повторяющийся ID":"Товар не найден"},matches.length?409:404);
-   return json({sha,product:matches[0]});
+   const row = await readCatalogCard(env.DB, id);
+   if (!row) return json({error:"Товар не найден"},404);
+   const remaining = await remainingStock(env.DB, [row.product]);
+   return json({ revision: row.revision, product:{ ...row.product, article: articleFor(id) }, remaining: remaining[id] || [] });
   }
   const payload = await request.json().catch(()=>null);
   const id = payload?.id;
-  if (typeof id !== "string" || !/^[0-9]{1,20}$/.test(id) || !/^[a-f0-9]{40}$/.test(payload?.sha||"")) return json({error:"Некорректный ID или версия"},400);
+  if (typeof id !== "string" || !/^[0-9]{1,20}$/.test(id) || !Number.isSafeInteger(payload?.revision) || payload.revision < 1) return json({error:"Некорректный ID или версия"},400);
   const textFields = {title:500,brand:120,category:160,description:12000,quantity:40,expected_arrival:100};
   for (const [field,max] of Object.entries(textFields)) {
    if (typeof payload[field] !== "string" || payload[field].length > max) return json({error:"Некорректное поле "+field},400);
   }
   if (!payload.title.trim() || !payload.category.trim()) return json({error:"Название и категория обязательны"},400);
+  if ([payload.title,payload.description].some(text => /prom\.ua/i.test(text))) return json({error:"Удалите ссылки Prom из карточки."},400);
   const price = Number(payload.price);
   if (payload.price === "" || !Number.isFinite(price) || price < 0 || price > 100000000) return json({error:"Некорректная цена"},400);
   if (!["","in_stock","expected","preorder","out_of_stock"].includes(payload.availability_status)) return json({error:"Некорректный статус наличия"},400);
   if (typeof payload.images_changed !== "boolean") return json({error:"Некорректное состояние фото"},400);
-  if (!Array.isArray(payload.images) || payload.images.length > 30 || payload.images.some(x => typeof x !== "string" || x.length > 2000 || !/^https:\/\//.test(x))) return json({error:"Некорректные ссылки на фото"},400);
-  const {sha,products} = await readCatalogForAdmin(headers);
-  if (sha !== payload.sha) return json({error:"Каталог изменился после открытия карточки. Обновите товар и повторите редактирование."},409);
-  const matches = products.filter(p=>String(p.id)===id);
-  if (matches.length !== 1) return json({error:"Товар не найден или ID повторяется"},409);
-  const product=matches[0];
+  if (!Array.isArray(payload.images) || payload.images.length > 30 || payload.images.some(x => !isCatalogImage(x))) return json({error:"Некорректные ссылки на фото"},400);
+  const row = await readCatalogCard(env.DB,id);
+  if (!row) return json({error:"Товар не найден"},404);
+  if (row.revision !== payload.revision) return json({error:"Карточка изменилась. Откройте её снова."},409);
+  const { product } = row;
   for (const field of ["title","brand","category","description","quantity","expected_arrival"]) product[field]=payload[field];
   product.price=price;
   product.availability_status=payload.availability_status;
@@ -376,26 +334,24 @@ async function handleCatalogProduct(request, env, url) {
    if (payload.images.length) product.image=payload.images[0];
    else delete product.image;
   }
-  const bytes = new TextEncoder().encode(JSON.stringify(products,null,2)+"\n");
-  const chunks=[];
-  for(let offset=0;offset<bytes.length;offset+=16384) chunks.push(String.fromCharCode(...bytes.subarray(offset,offset+16384)));
-  const response=await fetch(CATALOG_CONTENTS_URL,{method:"PUT",headers:{...headers,"Content-Type":"application/json"},body:JSON.stringify({
-   branch:"main",sha,content:btoa(chunks.join("")),message:"Edit ACC catalog product "+id
-  })});
-  if(response.status===409) return json({error:"Каталог изменился одновременно. Обновите карточку."},409);
-  if(!response.ok) return json({error:"GitHub отклонил сохранение (HTTP "+response.status+")"},502);
-  return json({ok:true,id});
- } catch(error) {return json({error:String(error.message||error).slice(0,240)},502);}
+  const sizes = parseSizeStock(payload.size_stock ?? []);
+  if (!sizes || product.size_stock?.some(previous => !sizes.some(size => size.size === previous.size))) return json({error:"Укажите уникальные размеры и целые остатки. Для снятия размера установите 0."},400);
+  if (sizes.length) {
+    product.size_stock = sizes;
+    product.quantity = String(sizes.reduce((total, variant) => total + variant.quantity, 0));
+  }
+  const saved = await catalogUpdate(env.DB, product, row.revision).run();
+  if (!saved.meta?.changes) return json({error:"Карточка изменилась. Откройте её снова."},409);
+  return json({ok:true,id,revision:row.revision+1});
+ } catch(error) {return json({error:String(error.message||error).slice(0,240)},error.status === 409 ? 409 : 502);}
 }
 
 async function handleCatalogVisibility(request, env) {
-  if (!env.ACC_CONTENTS_TOKEN) return json({ error: "Не настроен доступ к каталогу GitHub" }, 503);
-  const headers = catalogGitHubHeaders(env);
   try {
     if (request.method === "GET") {
-      const { products } = await readCatalogForAdmin(headers);
+      const products = await listCatalog(env.DB);
       return json({ products: products.map(product => ({
-        id: String(product.id), title: product.title, category: product.category, hidden: product.hidden === true
+        id: String(product.id), title: product.title, article: articleFor(product.id), category: product.category, hidden: product.hidden === true
       })) });
     }
 
@@ -405,35 +361,17 @@ async function handleCatalogVisibility(request, env) {
       return json({ error: "Некорректный товар или действие" }, 400);
     }
 
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const { sha, products } = await readCatalogForAdmin(headers);
-      const matches = products.filter(product => String(product.id) === id);
-      if (!matches.length) return json({ error: "Товар не найден в каталоге ACC" }, 404);
-      if (matches.length > 1) return json({ error: "В каталоге есть несколько товаров с этим ID" }, 409);
-      const [product] = matches;
-      if ((product.hidden === true) === hidden) return json({ id, hidden });
-
-      if (hidden) product.hidden = true;
-      else delete product.hidden;
-      const bytes = new TextEncoder().encode(JSON.stringify(products, null, 2) + "\n");
-      const chunks = [];
-      for (let offset = 0; offset < bytes.length; offset += 16384) {
-        chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 16384)));
-      }
-      const response = await fetch(CATALOG_CONTENTS_URL, {
-        method: "PUT",
-        headers: { ...headers, "Content-Type": "application/json" },
-        body: JSON.stringify({
-          branch: "main", sha, content: btoa(chunks.join("")),
-          message: (hidden ? "Hide ACC product " : "Restore ACC product ") + id
-        })
-      });
-      if (response.ok) return json({ id, hidden });
-      if (response.status !== 409) throw new Error("GitHub отклонил изменение каталога (HTTP " + response.status + ")");
-    }
-    return json({ error: "Каталог одновременно обновляется. Повторите действие." }, 409);
+    const row = await readCatalogCard(env.DB, id);
+    if (!row) return json({ error: "Товар не найден в каталоге ACC" }, 404);
+    const { product } = row;
+    if ((product.hidden === true) === hidden) return json({ id, hidden });
+    if (hidden) product.hidden = true;
+    else delete product.hidden;
+    const result = await catalogUpdate(env.DB, product, row.revision).run();
+    if (!result.meta?.changes) return json({ error: "Карточка изменилась. Обновите список." }, 409);
+    return json({ id, hidden });
   } catch (error) {
-    return json({ error: String(error.message || error).slice(0, 240) }, 502);
+    return json({ error: String(error.message || error).slice(0, 240) }, error.status === 409 ? 409 : 502);
   }
 }
 
@@ -535,7 +473,7 @@ async function handleAdmin(request, env, url) {
     const data = await response.json();
     const active = (data.workflow_runs || []).filter(run => ["queued", "in_progress", "waiting", "requested", "pending"].includes(run.status));
     if (active.length) return json({ ok: false, active_runs: active.length, message: "Есть активные запуски публикации. Сверка отложена, чтобы не затронуть выполняющиеся товары." }, 409);
-    const reset = await env.DB.prepare("UPDATE import_items SET publish_status = 'failed' WHERE batch_id = ? AND review_status = 'approved' AND publish_status = 'queued' AND is_published = 0").bind(batchId).run();
+    const reset = await env.DB.prepare("UPDATE import_items SET publish_status = 'failed' WHERE batch_id = ? AND review_status = 'approved' AND publish_status = 'queued' AND (publish_commit_sha IS NULL OR publish_commit_sha = '') AND is_published = 0").bind(batchId).run();
     return json({ ok: true, reset: Number(reset.meta?.changes || 0), message: "Зависшие статусы восстановлены; опубликованные товары не затронуты." });
   }
 
@@ -552,15 +490,46 @@ async function handleAdmin(request, env, url) {
     const duplicate = await env.DB.prepare("SELECT id FROM import_items WHERE id <> ? AND COALESCE(NULLIF(public_product_id, ''), product_id) = ? LIMIT 1").bind(id, publicId).first();
     if (duplicate) return json({ error: "Этот ID уже закреплён за позицией №" + duplicate.id }, 409);
     const product = buildPublishedProduct({ ...item, public_product_id: publicId });
-    // Claim the item atomically so two simultaneous publish requests cannot dispatch it twice.
-    const claimed = await env.DB.prepare("UPDATE import_items SET public_product_id = ?, publish_status = 'queued' WHERE id = ? AND review_status = 'approved' AND COALESCE(publish_status, '') <> 'queued'").bind(publicId, id).run();
-    if (!claimed.meta?.changes) return json({ error: "Публикация уже запущена или товар больше не одобрен" }, 409);
+    if (typeof product.title !== "string" || !product.title.trim() || !product.category ||
+        !Number.isFinite(product.price) || product.price <= 0 || /prom\.ua/i.test(JSON.stringify(product)) ||
+        (product.images || []).some(url => !isCatalogImage(url))) {
+      return json({error:"Укажите название, категорию, цену и загрузите фотографии без ссылок на Prom."},400);
+    }
     try {
-      await dispatchCatalogPublish(env, item, product);
-      return json({ ok: true, id, public_product_id: publicId, publish_status: "queued" }, 202);
-    } catch (error) {
-      await env.DB.prepare("UPDATE import_items SET publish_status = 'failed' WHERE id = ?").bind(id).run();
-      return json({ error: "Не удалось запустить публикацию", detail: String(error.message || error).slice(0, 400) }, 502);
+      const row = await readCatalogCard(env.DB, String(publicId));
+      if (row?.product.size_stock?.length && product.size_stock &&
+          row.product.size_stock.some(previous => !product.size_stock.some(variant => variant.size === previous.size))) {
+        return json({error:"Для снятия существующего размера установите остаток 0."},409);
+      }
+      if (row?.product.size_stock?.length && !product.size_stock) delete product.quantity;
+      const next = { ...row?.product, ...product, id: row?.product.id ?? product.id };
+
+      // Both the catalog write and import status transition are conditional and atomic.
+      const revision = row?.revision ?? 0;
+      const imported = env.DB.prepare(
+        `UPDATE import_items SET public_product_id = ?, is_published = 1,
+                  publish_status = 'published', publish_commit_sha = NULL
+         WHERE id = ? AND review_status = 'approved' AND publish_status <> 'queued'
+           AND title IS ? AND price IS ? AND currency IS ? AND quantity IS ?
+           AND raw_availability IS ? AND image_urls_json IS ? AND raw_json IS ?
+           AND NOT EXISTS (
+             SELECT 1 FROM import_items WHERE id <> ? AND COALESCE(NULLIF(public_product_id, ''), product_id) = ?
+           )
+           AND COALESCE((SELECT revision FROM catalog_products WHERE id = ?), 0) = ?`
+      ).bind(publicId,id,item.title,item.price,item.currency,item.quantity,item.raw_availability,
+        item.image_urls_json,item.raw_json,id,publicId,String(publicId),revision);
+      // changes() reads the prior UPDATE inside the same D1 batch/connection.
+      const save = row
+        ? env.DB.prepare("UPDATE catalog_products SET product_json = ?, revision = revision + 1 WHERE id = ? AND revision = ? AND changes() = 1")
+          .bind(JSON.stringify(next),String(publicId),revision)
+        : env.DB.prepare(`INSERT INTO catalog_products(id, product_json, sort_order)
+             SELECT ?, ?, COALESCE((SELECT MAX(sort_order) + 1 FROM catalog_products), 0) WHERE changes() = 1`)
+          .bind(String(publicId),JSON.stringify(next));
+      const [updated, published] = await env.DB.batch([imported, save]);
+      if (!updated.meta?.changes || !published.meta?.changes) return json({error:"Карточка изменилась. Обновите список."},409);
+      return json({ ok: true, id, public_product_id: publicId, publish_status: "published" });
+    } catch {
+      return json({ error: "Не удалось сохранить товар в каталоге" }, 502);
     }
   }
 
@@ -613,7 +582,9 @@ async function handleAdmin(request, env, url) {
     const quantity = String(payload?.quantity ?? "").trim().slice(0, 40);
     const availability = String(payload?.availability || "Під замовлення").trim().slice(0, 40);
     const images = payload?.images;
-    if (!title || !price) return json({ error: "Укажите название и цену товара" }, 400);
+    const sizes = parseSizeStock(payload?.size_stock ?? []);
+    if (!sizes) return json({ error: "Проверьте размеры и целые остатки" }, 400);
+    if (!title || !category || !price || !Number.isFinite(Number(price.replace(/\s/g, "").replace(",", "."))) || Number(price.replace(/\s/g, "").replace(",", ".")) <= 0) return json({ error: "Укажите название, категорию и положительную цену товара" }, 400);
     if (!Array.isArray(images) || images.length > 10 || images.some(x => typeof x !== "string" || !isProductImageUrl(x, request))) {
       return json({ error: "Некорректный список фотографий" }, 400);
     }
@@ -622,7 +593,7 @@ async function handleAdmin(request, env, url) {
       "Назва_позиції": title, "Назва_позиції_укр": title, "Бренд": brand,
       "Категорія": category, "Опис": description, "Опис_позиції_укр": description,
       "Ціна": price, "Валюта": currency, "Кількість": quantity,
-      "Наявність": availability, "Посилання_зображення": images.join(",")
+      "Наявність": availability, "Посилання_зображення": images.join(","), acc_size_stock: sizes
     };
     try {
       await env.DB.prepare("INSERT INTO import_batches (id, source_name, total_items, imported_items, status, imported_by) VALUES (?, 'Ручное добавление', 1, 1, 'ready', ?)").bind(batchId, user.id).run();
@@ -646,14 +617,18 @@ async function handleAdmin(request, env, url) {
     const batchId = url.searchParams.get("batch_id") || "";
     if (!/^[a-f0-9]{24}$/.test(batchId)) return json({ error: "Invalid batch_id" }, 400);
     const result = await env.DB.prepare("SELECT id, product_id, title, prom_url, price, currency, quantity, raw_availability, image_urls_json, raw_json, review_status, review_note, created_at, is_published, public_product_id, publish_status, publish_commit_sha FROM import_items WHERE batch_id = ? ORDER BY id LIMIT 400").bind(batchId).all();
-    return json({ items: result.results || [] });
+    return json({ items: (result.results || []).map(({raw_json, ...row}) => {
+      let size_stock = [];
+      try { size_stock = parseSizeStock(JSON.parse(raw_json || "{}").acc_size_stock ?? []) || []; } catch {}
+      return { ...row, size_stock };
+    }) });
   }
   if (url.pathname === "/admin/import/item" && request.method === "PATCH") {
     let payload;
     try { payload = await request.json(); } catch { return json({ error: "Invalid JSON" }, 400); }
     const id = Number(payload?.id), status = String(payload?.review_status || ""), note = String(payload?.review_note || "").slice(0, 1000);
     if (!Number.isInteger(id) || id < 1 || !["pending", "approved", "rejected"].includes(status)) return json({ error: "Invalid item or review status" }, 400);
-    const result = await env.DB.prepare("UPDATE import_items SET review_status = ?, review_note = ?, reviewed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), reviewed_by = ? WHERE id = ?").bind(status, note, user.id, id).run();
+    const result = await env.DB.prepare("UPDATE import_items SET review_status = ?, review_note = ?, reviewed_at = strftime('%Y-%m-%dT%H:%M:%fZ','now'), reviewed_by = ? WHERE id = ? AND publish_status <> 'queued'").bind(status, note, user.id, id).run();
     if (!result.meta?.changes) return json({ error: "Item not found" }, 404);
     return json({ ok: true, id, review_status: status });
   }
@@ -680,6 +655,11 @@ async function handleAdmin(request, env, url) {
     if (!existing) return json({ error: "Item not found" }, 404);
     let raw = {};
     try { raw = JSON.parse(existing.raw_json || "{}"); } catch { raw = {}; }
+    if (Object.hasOwn(payload, "size_stock")) {
+      const sizes = parseSizeStock(payload.size_stock);
+      if (!sizes) return json({ error: "Проверьте размеры и остатки" }, 400);
+      raw.acc_size_stock = sizes;
+    }
     raw["Назва_позиції"] = title;
     raw["Назва_позиції_укр"] = title;
     raw["Бренд"] = brand;
@@ -698,9 +678,10 @@ async function handleAdmin(request, env, url) {
     raw["Наявність"] = availability;
     raw["Продукт_на_сайті"] = promUrl;
     raw["Посилання_зображення"] = images.join(",");
-    await env.DB.prepare(
-      "UPDATE import_items SET title = ?, price = ?, currency = ?, quantity = ?, raw_availability = ?, prom_url = ?, image_urls_json = ?, raw_json = ?, review_status = 'pending', review_note = NULL, reviewed_by = NULL, reviewed_at = NULL WHERE id = ?"
+    const changed = await env.DB.prepare(
+      "UPDATE import_items SET title = ?, price = ?, currency = ?, quantity = ?, raw_availability = ?, prom_url = ?, image_urls_json = ?, raw_json = ?, review_status = 'pending', review_note = NULL, reviewed_by = NULL, reviewed_at = NULL WHERE id = ? AND publish_status <> 'queued'"
     ).bind(title, price, currency, quantity, availability, promUrl, JSON.stringify(images), JSON.stringify(raw), id).run();
+    if (!changed.meta?.changes) return json({ error: "Позиция ожидает решения по публикации" }, 409);
     return json({ ok: true, id, review_status: "pending" });
   }
   if (url.pathname === "/admin/import/item" && request.method === "DELETE") {
@@ -708,7 +689,7 @@ async function handleAdmin(request, env, url) {
     try { payload = await request.json(); } catch { return json({ error: "Invalid JSON" }, 400); }
     const id = Number(payload?.id);
     if (!Number.isInteger(id) || id < 1) return json({ error: "Invalid item id" }, 400);
-    const result = await env.DB.prepare("DELETE FROM import_items WHERE id = ?").bind(id).run();
+    const result = await env.DB.prepare("DELETE FROM import_items WHERE id = ? AND publish_status <> 'queued'").bind(id).run();
     if (!result.meta?.changes) return json({ error: "Item not found" }, 404);
     return json({ ok: true, id, deleted: true });
   }
@@ -882,6 +863,40 @@ export default {
     if (url.pathname === "/webhook" && request.method === "POST") return handleWebhook(request, env);
     if (url.pathname === "/orders" && request.method === "POST") return withCors(await handleCustomerOrder(request, env), request);
 
+    if (url.pathname === "/internal/catalog-storage-check" && request.method === "POST") {
+      const supplied = request.headers.get("Authorization") || "";
+      if (!env.ACC_CONTENTS_TOKEN || supplied !== "Bearer " + env.ACC_CONTENTS_TOKEN) return json({error:"Forbidden"},403);
+      // A fixed diagnostic has no user parameters or orders. A D1 batch is atomic,
+      // so the synthetic row cannot appear in the public catalog during the check.
+      const id = "catalog-probe-" + crypto.randomUUID();
+      const initial = { id, title: "ACC release probe", price: 1 };
+      const modified = { ...initial, title: "ACC updated probe" };
+      try {
+        const results = await env.DB.batch([
+          catalogInsert(env.DB, initial),
+          catalogUpdate(env.DB, modified, 1),
+          catalogUpdate(env.DB, { ...modified, hidden: true }, 2),
+          env.DB.prepare("SELECT revision, json_extract(product_json, '$.title') AS title, json_extract(product_json, '$.hidden') AS hidden FROM catalog_products WHERE id = ?").bind(id),
+          env.DB.prepare("DELETE FROM catalog_products WHERE id = ?").bind(id),
+          env.DB.prepare("SELECT id FROM catalog_products WHERE id = ?").bind(id)
+        ]);
+        const row = results[3].results?.[0];
+        const ok = [0,1,2,4].every(i => results[i].meta?.changes === 1) &&
+          row?.revision === 3 && row.title === modified.title && row.hidden === 1 && !results[5].results?.length;
+        return json({ok}, ok ? 200 : 503);
+      } catch { return json({ok:false},503); }
+    }
+    if (url.pathname === "/catalog/products" && request.method === "GET") {
+      try {
+        const products = (await loadCatalog(env)).filter(product => product.hidden !== true).map(withoutCatalogRevision);
+        return withCors(json(products), request);
+      } catch {
+        return withCors(json({error:"catalog_unavailable"},503), request);
+      }
+    }
+    if (url.pathname === "/catalog/size-stock" && request.method === "GET") {
+      return withCors(await catalogSizeStock(env, url, json), request);
+    }
     if (url.pathname === "/orders/guest" && request.method === "POST") {
       return withCors(await createGuestOrder(request, env, ctx, { json, sha256, randomToken, allowedOrigins: SITE_ORIGINS }), request);
     }
@@ -1093,9 +1108,13 @@ export default {
       const id = Number(payload?.id);
       if (!Number.isInteger(id) || id < 1 || typeof payload.success !== "boolean") return json({ error: "Invalid callback payload" }, 400);
       const status = payload.success ? "published" : "failed";
-      const result = await env.DB.prepare("UPDATE import_items SET is_published = CASE WHEN ? = 1 THEN 1 ELSE is_published END, publish_status = ?, publish_commit_sha = ? WHERE id = ?")
-        .bind(payload.success ? 1 : 0, status, String(payload.commit_sha || "").slice(0, 80), id).run();
-      if (!result.meta?.changes) return json({ error: "Item not found" }, 404);
+      const branch = String(payload.branch || "");
+      if (!new RegExp("^acc-catalog/import-" + id + "-[0-9a-f-]{36}$").test(branch)) {
+        return json({ error: "Invalid publication branch" }, 400);
+      }
+      const result = await env.DB.prepare("UPDATE import_items SET is_published = CASE WHEN ? = 1 THEN 1 ELSE is_published END, publish_status = ?, publish_commit_sha = ? WHERE id = ? AND publish_status = 'queued' AND publish_commit_sha = ?")
+        .bind(payload.success ? 1 : 0, status, String(payload.commit_sha || "").slice(0, 80), id, branch).run();
+      if (!result.meta?.changes) return json({ ok: true, ignored: true });
       return json({ ok: true, id, publish_status: status });
     }
 

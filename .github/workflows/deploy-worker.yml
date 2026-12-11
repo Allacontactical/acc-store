@@ -16,6 +16,11 @@ on:
           - preserve
           - activate
           - pause
+      catalog_initialize:
+        description: Apply approved migrations and initialize the catalog from the verified backup snapshot
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   group: allacontactical-production-worker
@@ -28,6 +33,7 @@ jobs:
     environment: production
     permissions:
       contents: read
+      actions: read
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -61,10 +67,46 @@ jobs:
             exit 1
           fi
           echo "Stable Telegram webhook secret is configured."
+      - name: Initialize D1 only after the verified production backup
+        if: inputs.catalog_initialize
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CHECKOUT_MODE: ${{ inputs.checkout_mode }}
+          WRANGLER_SEND_METRICS: "false"
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$CHECKOUT_MODE" = preserve
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/48892324957" --jq '[.head_branch,.conclusion] | @tsv' |
+            grep -Fx $'acc-admin-prod-backup-20261211\tsuccess'
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/48892324957/artifacts" --jq '.artifacts[] | select(.name == "acc-admin-production-backup-encrypted" and .expired == false) | .id' |
+            grep -Fx '16578451562'
+          node -e 'const {d1_databases:[db]}=JSON.parse(require("node:fs").readFileSync("wrangler.jsonc"));if(db.database_name!=="acc-catalog-db"||db.database_id!=="506eb009-1462-4ff6-a781-1404e9aecf59")process.exit(1)'
+          umask 077
+          private=$(mktemp -d)
+          trap 'rm -rf -- "$private"' EXIT
+          curl -fsS --max-time 20 https://allacontactical.com.ua/products.json -o "$private/current-public.json"
+          printf '%s  %s\n' 4052abf2ccffc7bd72b2e069b27ce1ba7e811fcc936f91b2a170f0639f20e29c "$private/current-public.json" | sha256sum -c
+          node scripts/seed-acc-catalog.mjs > "$private/catalog.sql"
+          wr() { npx --yes wrangler@4.160.0 "$@" --config wrangler.jsonc; }
+          wr d1 execute acc-catalog-db --remote --json --command "SELECT COUNT(*) AS orders FROM guest_orders, json_each(items_json) AS item WHERE status <> 'cancelled' AND created_at >= '2026-12-11T21:36:00' AND CAST(item.value ->> '$.id' AS TEXT) = '9000000000000294'" |
+            jq -e '.[0].results[0].orders == 0'
+          wr d1 migrations apply acc-catalog-db --remote > "$private/migrate.log" 2>&1 || {
+            echo 'Production catalog migrations failed. No Worker deployed.'
+            exit 1
+          }
+          wr d1 execute acc-catalog-db --remote --yes --file "$private/catalog.sql" > "$private/seed.log" 2>&1 || {
+            echo 'Initial catalog upload failed. No Worker deployed.'
+            exit 1
+          }
+          wr d1 execute acc-catalog-db --remote --json --command "SELECT COUNT(*) AS products FROM catalog_products" |
+            jq -e '.[0].results[0].products == 276'
       - name: Verify production guest order schema read-only
         run: |
           npx --yes wrangler@4.160.0 d1 execute acc-catalog-db --remote --config wrangler.jsonc \
-            --command "SELECT sequence, order_number, request_id, notification_status FROM guest_orders LIMIT 0"
+            --command "SELECT sequence, order_number, request_id, notification_status FROM guest_orders LIMIT 0; SELECT order_number, product_id, size, quantity FROM guest_order_size_stock LIMIT 0; SELECT id, revision, product_json FROM catalog_products LIMIT 0"
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       - name: Prepare production Worker secrets file
@@ -116,6 +158,8 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          ACC_CONTENTS_TOKEN: ${{ secrets.ACC_CONTENTS_TOKEN }}
+          CATALOG_INITIALIZE: ${{ inputs.catalog_initialize }}
         shell: bash
         run: |
           set -euo pipefail
@@ -133,8 +177,28 @@ jobs:
             }
           expected=$(sed -nE 's/.*Current Version ID: ([a-f0-9-]{36}).*/\1/p' "$private/deploy.log" | tail -1)
           [[ "$expected" =~ ^[a-f0-9-]{36}$ ]] || { echo 'Deployment did not report its version ID.'; exit 1; }
+          echo "Deployed Worker version $expected"
           base="https://allacontactical-bot.allacontactical.workers.dev"
+          catalog_check() {
+            curl -fsS --max-time 15 --oauth2-bearer "$ACC_CONTENTS_TOKEN" -X POST "$base/internal/catalog-storage-check" |
+              jq -e '.ok==true' &&
+            curl -fsS --max-time 20 "$base/catalog/products" -o "$private/live-catalog.json" &&
+            jq -e 'type=="array" and length>0' "$private/live-catalog.json" > /dev/null || return 1
+            if [ "$CATALOG_INITIALIZE" = true ]; then
+              node --input-type=module - "$private/live-catalog.json" <<'NODE'
+          import assert from "node:assert/strict";
+          import {readFileSync} from "node:fs";
+          const expected=JSON.parse(readFileSync("products.json","utf8"));
+          const live=JSON.parse(readFileSync(process.argv[2],"utf8"));
+          assert.deepEqual(live,expected);
+          assert.equal(new Set(live.flatMap(p=>[p.image,...(p.images||[])]).filter(Boolean)).size,1204);
+          assert.ok(!JSON.stringify(live).toLowerCase().includes("prom.ua"));
+          console.log("Production catalog equals the verified 276-card seed and references 1204 images.");
+          NODE
+            fi
+          }
           if EXPECTED_WORKER_VERSION="$expected" python3 -I ops/worker-release-flags.py verify &&
+             catalog_check &&
              test "$(curl -sS --max-time 12 -o /dev/null -w '%{http_code} %{redirect_url}' "$base/account.html")" = '302 https://allacontactical.com.ua/account.html' &&
              test "$(curl -sS --max-time 12 -o /dev/null -w '%{http_code}' "$base/admin/me")" = 403 &&
              curl -fsS --max-time 12 -o /dev/null -D "$private/cors.headers" -X OPTIONS "$base/orders/guest" \

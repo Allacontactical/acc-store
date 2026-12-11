@@ -1,67 +1,51 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import worker from "../src/index.js";
-const route = "https://allacontactical-bot.allacontactical.workers.dev/admin/catalog/visibility";
+import { catalogInsert } from "../src/catalog.mjs";
+
+const root = "https://allacontactical-bot.allacontactical.workers.dev";
 const session = "a".repeat(64);
 
-test("admins can hide and restore a catalog card without losing its data or concurrent updates", async (t) => {
-  const product = { id: "9000000000000287", title: "Мисливська куртка", images: ["original.webp"] };
-  let products = [product, { id: "2700", title: "Інший товар" }];
-  let conflict = true;
-  let writes = 0;
-  const snapshots = new Map();
-  const snapshot = () => {
-    const body = JSON.stringify(products);
-    const sha = createHash("sha1").update(body).digest("hex");
-    snapshots.set(sha, body);
-    return sha;
-  };
-  t.mock.method(globalThis, "fetch", async (url, options) => {
-    assert.equal(options.headers.Authorization, "Bearer github-test");
-    if (url.endsWith("?ref=main")) return Response.json({ sha: snapshot() });
-    if (url.includes("/git/blobs/")) {
-      assert.equal(options.headers.Accept, "application/vnd.github.raw+json");
-      return new Response(snapshots.get(url.split("/").pop()));
-    }
-    assert.match(url, /\/contents\/products\.json$/);
-    assert.equal(options.method, "PUT");
-    writes++;
-    const body = JSON.parse(options.body);
-    assert.equal(body.branch, "main");
-    assert.equal(body.sha, snapshot());
-    if (conflict) {
-      conflict = false;
-      products[1].title = "Паралельне оновлення";
-      return new Response(null, { status: 409 });
-    }
-    products = JSON.parse(Buffer.from(body.content, "base64").toString("utf8"));
-    return Response.json({});
-  });
-
-  const env = {
-    ADMIN_TELEGRAM_ID: "100",
-    ACC_CONTENTS_TOKEN: "github-test",
-    DB: { prepare: () => ({ bind: () => ({ first: async () => ({ id: 1, telegram_user_id: "100" }) }) }) }
-  };
-  const headers = { Authorization: "Bearer " + session, "Content-Type": "application/json" };
-  const setHidden = (id, hidden) =>
-    worker.fetch(new Request(route, { method: "PUT", headers, body: JSON.stringify({ id, hidden }) }), env);
-
-  assert.equal((await worker.fetch(new Request(route), env)).status, 403);
-  assert.equal((await setHidden("2700", "true")).status, 400);
-  assert.equal((await setHidden("123", true)).status, 404);
-  assert.equal(writes, 0);
-  assert.deepEqual(await (await setHidden(product.id, true)).json(), { id: product.id, hidden: true });
-  assert.deepEqual(products[0], { ...product, hidden: true });
-  assert.equal(products[1].title, "Паралельне оновлення");
-  await setHidden(product.id, true);
-  assert.equal(writes, 2);
-
-  const listing = await worker.fetch(new Request(route, { headers }), env);
-  assert.deepEqual((await listing.json()).products[0], { id: product.id, title: product.title, hidden: true });
-  assert.deepEqual(await (await setHidden(product.id, false)).json(), { id: product.id, hidden: false });
-  assert.deepEqual(products[0], product);
-  assert.equal(products.length, 2);
+test("catalog changes are immediate, scoped, and reject stale card edits", async t => {
+  const db = new DatabaseSync(":memory:");
+  t.after(() => db.close());
+  db.exec("CREATE TABLE guest_orders(order_number TEXT,items_json TEXT);");
+  db.exec(readFileSync(new URL("../migrations/0009_catalog_products.sql",import.meta.url),"utf8"));
+  const adapter = { prepare(sql) {
+    if (sql.includes("FROM sessions")) return { bind:()=>({first:async()=>({id:1,telegram_user_id:"100"})}) };
+    const stmt = db.prepare(sql);
+    const bound = (...args) => ({
+      first:async()=>stmt.get(...args) ?? null, all:async()=>({results:stmt.all(...args)}),
+      run:async()=>({meta:stmt.run(...args)})
+    });
+    return { ...bound(), bind: bound };
+  } };
+  const product = { id:"7001",title:"Початковий товар",category:"Одяг",price:99,images:["https://test.invalid/photo.webp"] };
+  await catalogInsert(adapter,product).run();
+  await catalogInsert(adapter,{id:"7002",title:"Інший товар"}).run();
+  const env = { ADMIN_TELEGRAM_ID:"100",DB:adapter };
+  const headers = { Authorization:"Bearer " + session,"Content-Type":"application/json" };
+  const request = (path,method,body,authorized=true) => worker.fetch(new Request(root+path,{
+    method,headers:authorized?headers:{},body:body&&JSON.stringify(body)
+  }),env);
+  const card = "/admin/catalog/product";
+  const visible = "/admin/catalog/visibility";
+  assert.equal((await request(visible,"GET",null,false)).status,403);
+  const opened = await (await request(card+"?id=7001","GET")).json();
+  assert.equal(opened.revision,1);
+  const edit = { id:product.id,revision:opened.revision,title:"Оновлений",brand:"",category:product.category,
+    description:"Тест",quantity:"1",price:99,availability_status:"in_stock",expected_arrival:"",
+    images:product.images,images_changed:false,size_stock:[] };
+  assert.equal((await request(card,"PUT",edit)).status,200);
+  assert.equal((await request(card,"PUT",edit)).status,409);
+  assert.equal((await request(card,"PUT",{...edit,revision:2,images:["https://images.prom.ua/image.jpg"]})).status,400);
+  assert.equal((await request(visible,"PUT",{id:product.id,hidden:true})).status,200);
+  assert.deepEqual(await (await request("/catalog/products","GET")).json(),[{id:"7002",title:"Інший товар"}]);
+  assert.equal((await request(visible,"PUT",{id:product.id,hidden:false})).status,200);
+  const catalog = await (await request("/catalog/products","GET")).json();
+  assert.equal(catalog[0].title,"Оновлений");
+  assert.deepEqual(catalog[0].images,product.images);
 });

@@ -12,7 +12,7 @@ const SAMPLE = ["2456820664", "2456141324", "2547637038", "2537710638", "2988223
 
 const workerSource = fs.readFileSync(new URL("../src/index.js", import.meta.url), "utf8")
   // Guest checkout handlers are outside this offline photo-only sandbox.
-  .replace(/^import .*?;\n/m, "")
+  .replace(/^import .*?;\n/gm, "")
   .replace("export default {", "globalThis.__worker = {");
 
 class FakeR2 {

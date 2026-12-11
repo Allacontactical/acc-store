@@ -82,6 +82,7 @@ header{background:#20251d;border-bottom:1px solid #394033}.nav{min-height:72px;d
   <script src="./product-gallery.js?v=20261114-lightbox2" defer></script>
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
   <link rel="stylesheet" href="./checkout.css">
+  <script src="./catalog-data.js"></script>
   <script type="module" src="./checkout.mjs"></script>
   <link rel="stylesheet" href="./product-description.css">
   <script src="./product-description.js"></script>
@@ -175,7 +176,7 @@ card.appendChild(body);frag.appendChild(card);
 }
 
 search.addEventListener("input",render);category.addEventListener("change",render);sort.addEventListener("change",render);expectedOnly.addEventListener("click",function(){showExpected=!showExpected;expectedOnly.setAttribute("aria-pressed",showExpected?"true":"false");expectedOnly.textContent=showExpected?"Показать весь каталог":"Показать товары, которые ожидаются";render();});
-fetch("./products.json").then(function(r){if(!r.ok)throw new Error("catalog fetch failed");return r.json();}).then(function(data){all=Array.isArray(data)?data.filter(function(product){return product.hidden!==true;}):[];var cats=Array.from(new Set(all.map(function(p){return p.category;}).filter(Boolean))).sort(function(a,b){return a.localeCompare(b,"uk");});cats.forEach(function(name){var o=document.createElement("option");o.value=name;o.textContent=displayCategory(name);category.appendChild(o);});render();}).catch(function(){grid.textContent="";var e=document.createElement("p");e.className="empty";e.textContent="Не вдалося завантажити каталог. Оновіть сторінку трохи пізніше.";grid.appendChild(e);count.textContent="Каталог тимчасово недоступний";});
+window.accFetchCatalog().then(function(r){if(!r.ok)throw new Error("catalog fetch failed");return r.json();}).then(function(data){all=Array.isArray(data)?data.filter(function(product){return product.hidden!==true;}):[];var cats=Array.from(new Set(all.map(function(p){return p.category;}).filter(Boolean))).sort(function(a,b){return a.localeCompare(b,"uk");});cats.forEach(function(name){var o=document.createElement("option");o.value=name;o.textContent=displayCategory(name);category.appendChild(o);});render();}).catch(function(){grid.textContent="";var e=document.createElement("p");e.className="empty";e.textContent="Не вдалося завантажити каталог. Оновіть сторінку трохи пізніше.";grid.appendChild(e);count.textContent="Каталог тимчасово недоступний";});
 })();
 </script>
 </body>
