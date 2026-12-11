@@ -658,6 +658,8 @@
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
   <link rel="stylesheet" href="./checkout.css">
   <script type="module" src="./checkout.mjs"></script>
+  <link rel="stylesheet" href="./product-description.css">
+  <script src="./product-description.js"></script>
 </head>
 
 <body>
@@ -1048,28 +1050,7 @@ var result=document.createDocumentFragment();copyChildren(parsed.body,result);re
         categoryText.textContent = product.category || "Екіпірування";
         body.appendChild(categoryText);
 
-        var rawDescription = productDescription(product);
-        var plainBox = document.createElement("div"); plainBox.appendChild(descriptionFragment(rawDescription));
-        var descriptionText = (plainBox.textContent || "").replace(/[\t\r\n ]+/g, " ").trim();
-        if (descriptionText) {
-          var description = document.createElement("p");
-          description.className = "product-description";
-          description.textContent = descriptionText.length > 240
-            ? descriptionText.slice(0, 239).trim() + "…"
-            : descriptionText;
-          body.appendChild(description);
-
-          var fullDescription = document.createElement("details");
-          fullDescription.className = "product-full-description";
-          var fullSummary = document.createElement("summary");
-          fullSummary.textContent = "Повний опис";
-          fullDescription.appendChild(fullSummary);
-          var fullText = document.createElement("div");
-          fullText.className = "product-full-description-text";
-          fullText.appendChild(descriptionFragment(rawDescription));
-          fullDescription.appendChild(fullText);
-          body.appendChild(fullDescription);
-        }
+        window.ACCProductDescription.render(body, product);
 
         var priceLine = document.createElement("p");
         var strong = document.createElement("strong");
