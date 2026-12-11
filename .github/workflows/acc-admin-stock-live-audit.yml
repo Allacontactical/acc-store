@@ -1,12 +1,13 @@
 name: ACC live FINNHUNT and admin access audit
 on:
   push:
-    tags: [acc-admin-stock-live-81]
+    tags: [acc-admin-stock-actions-permission]
 permissions:
   contents: read
+  pull-requests: write
 jobs:
   audit:
-    if: github.repository == 'Allacontactical/acc-store' && github.ref == 'refs/tags/acc-admin-stock-live-81'
+    if: github.repository == 'Allacontactical/acc-store' && github.ref == 'refs/tags/acc-admin-stock-actions-permission'
     runs-on: ubuntu-latest
     timeout-minutes: 4
     steps:
@@ -24,13 +25,13 @@ jobs:
       - name: Validate that the existing identity can reach the pull request endpoint
         if: always()
         env:
-          ACC_CONTENTS_TOKEN: ${{ secrets.ACC_CONTENTS_TOKEN }}
+          ACC_CONTENTS_TOKEN: ${{ github.token }}
         run: |
           test -n "$ACC_CONTENTS_TOKEN"
           # Identical source and destination make creation impossible; only inspect the HTTP response.
-          status=$(curl -sS --max-time 20 -o /dev/null -w '%{http_code}' \
+          status=$(curl -sS --max-time 20 -o denied.json -w '%{http_code}' \
             -H "Authorization: Bearer $ACC_CONTENTS_TOKEN" -H 'Content-Type: application/json' \
             --data '{"title":"ACC capability check","head":"main","base":"main"}' \
             https://api.github.com/repos/Allacontactical/acc-store/pulls)
           echo "Pull request permission probe HTTP $status"
-          test "$status" = 422
+          if [ "$status" != 422 ]; then jq -r .message denied.json; exit 1; fi
