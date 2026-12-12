@@ -1,7 +1,7 @@
 name: ACC production acceptance for photo admin and sharing
 on:
   push:
-    tags: [acc-photo-admin-live-dec12, acc-favorites-live-dec12]
+    tags: [acc-photo-admin-live-dec12, acc-favorites-live-dec12, acc-product-permalink-live-dec12]
 permissions:
   contents: read
 jobs:
@@ -27,6 +27,23 @@ jobs:
           jq -e 'length == 276 and ([.[]|.image,.images[]?]|map(select(.!=null))|unique|length==1204)' products-live.json
           if grep -qiF 'prom.ua' products-live.json; then exit 1; fi
           echo 'Production gallery controls, authenticated-photo route and unchanged catalog coverage verified.'
+      - name: Verify public server-rendered product metadata
+        if: github.ref_name == 'acc-product-permalink-live-dec12'
+        run: |
+          set -euo pipefail
+          worker=https://allacontactical-bot.allacontactical.workers.dev
+          direct="$worker/product/9000000000000294"
+          for i in {1..20}; do
+            if curl -fsS --max-time 12 -A 'facebookexternalhit/1.1' "$direct" -o live-product.html; then break; fi
+            sleep 6
+          done
+          test -s live-product.html
+          grep -Fq "rel=\"canonical\" href=\"$direct\"" live-product.html
+          grep -Fq 'property="og:image"' live-product.html
+          grep -Fq 'property="og:description"' live-product.html
+          grep -Fq 'FINNHUNT Pure Hunt' live-product.html
+          test "$(curl -sS --max-time 12 -o /dev/null -w '%{http_code}' "$worker/product/99999999999999999999")" = 404
+          echo "Production direct product route and crawler metadata verified."
       - name: Verify live favorites and crawler metadata on desktop and mobile
         if: github.ref_name == 'acc-favorites-live-dec12'
         run: |
