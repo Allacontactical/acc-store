@@ -26,7 +26,7 @@ const id="9000000000000294", direct=worker+"/product/"+id;
       const card=page.locator("article.card").filter({hasText:"FINNHUNT Pure Hunt"});
       await card.getByRole("button",{name:/В обране/}).click();
       const others=catalogue.filter(p=>String(p.id)!==id).slice(0,10);
-      for(const [i,row] of others.entries()){
+      for(const row of others){
         await page.goto(site+"/catalog.html?product="+row.id,{waitUntil:"domcontentloaded"});
         await page.locator('article.card [data-acc-add="'+row.id+'"]').waitFor();
       }
@@ -38,6 +38,10 @@ const id="9000000000000294", direct=worker+"/product/"+id;
       const dialog=page.getByRole("dialog",{name:"Скопіюйте посилання"});
       assert.equal(await dialog.locator("input").inputValue(),direct);
       await dialog.getByRole("button",{name:"Закрити"}).click();
+      await page.evaluate(()=>Object.defineProperty(navigator,"share",{configurable:true,
+        value:async data=>{window.accShared=data;}}));
+      await card.getByRole("button",{name:"Поділитися",exact:true}).click();
+      assert.equal(await page.evaluate(()=>window.accShared.url),direct);
       const stock=(await (await context.request.get(worker+"/catalog/size-stock?ids="+id)).json()).stock[id];
       if(stock?.some(v=>v.size==="XL"&&v.quantity>0)){
         await card.locator("[data-acc-add]").click();
@@ -70,6 +74,23 @@ const id="9000000000000294", direct=worker+"/product/"+id;
       await recipient.getByRole("heading",{name:/FINNHUNT Pure Hunt/}).waitFor();
       assert.equal((await fresh.request.get(worker+"/product/99999999999999999999")).status(),404);
       await fresh.close();
+      const blocked=await browser.newContext({viewport:{width,height:900}});
+      await blocked.route("**/*",route=>{
+        const u=new URL(route.request().url());
+        return [site,worker].includes(u.origin)?route.continue():route.abort();
+      });
+      await blocked.addInitScript(()=>{
+        const write=Storage.prototype.setItem;
+        Storage.prototype.setItem=function(key,value){
+          if(key==="accFavorites")throw new Error("Storage unavailable");
+          return write.call(this,key,value);
+        };
+      });
+      const withoutStorage=await blocked.newPage();
+      await withoutStorage.goto(site+"/catalog.html?product="+id,{waitUntil:"domcontentloaded"});
+      await withoutStorage.getByRole("button",{name:/В обране/}).click();
+      await withoutStorage.getByText(/Браузер блокує збереження/).waitFor();
+      await blocked.close();
       console.log(width+"px: live persistence, ten product visits, manual sharing, fresh recipient, OG cover and no orders verified");
     }
   } finally { await browser.close(); }
