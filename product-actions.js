@@ -91,19 +91,7 @@
     tools.append(favorite,share,control("Копіювати посилання",()=>copy(url)),direct);
     parent.append(tools);
   }
-  function header() {
-    const existing=document.getElementById("favoritesToggle");
-    const cart=document.querySelector('header a[href$="checkout.html"]');
-    if(!existing&&!cart)return;
-    const link=document.createElement("a"), count=document.createElement("b");
-    link.href="./catalog.html?favorites=1";
-    link.className=existing?.className || "acc-favorites-link";
-    count.dataset.accFavoriteCount="";
-    link.append("♡ Обране ",count);
-    if(existing) existing.replaceWith(link); else cart.closest("header").append(link);
-    refresh();
-  }
   window.addEventListener("storage",event=>{if(event.key===key||event.key===null){read();refresh();}});
-  document.addEventListener("DOMContentLoaded",header,{once:true});
+  document.addEventListener("DOMContentLoaded",refresh,{once:true});
   window.ACCProductActions={attach,has:id=>favorites.has(String(id))};
 })();
