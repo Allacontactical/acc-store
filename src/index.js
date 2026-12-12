@@ -298,6 +298,12 @@ function isSafe281ImportBatch(batch, itemCount) {
     batch.status === "ready");
 }
 
+function setCatalogPhotos(product, images) {
+  product.images = images;
+  if (images.length) product.image = images[0];
+  else delete product.image;
+}
+
 async function handleCatalogProduct(request, env, url) {
  try {
   if (request.method === "GET") {
@@ -329,11 +335,7 @@ async function handleCatalogProduct(request, env, url) {
   for (const field of ["title","brand","category","description","quantity","expected_arrival"]) product[field]=payload[field];
   product.price=price;
   product.availability_status=payload.availability_status;
-  if (payload.images_changed === true) {
-   product.images=payload.images;
-   if (payload.images.length) product.image=payload.images[0];
-   else delete product.image;
-  }
+  if (payload.images_changed) setCatalogPhotos(product,payload.images);
   const sizes = parseSizeStock(payload.size_stock ?? []);
   if (!sizes || product.size_stock?.some(previous => !sizes.some(size => size.size === previous.size))) return json({error:"Укажите уникальные размеры и целые остатки. Для снятия размера установите 0."},400);
   if (sizes.length) {
@@ -439,9 +441,8 @@ async function handleAdmin(request, env, url) {
     const row = await readCatalogCard(env.DB, data.id);
     if (!row) return json({ error: "Товар не знайдено" }, 404);
     if (row.revision !== data.revision) return json({ error: "Картку змінено, відкрийте її повторно" }, 409);
-    const product = { ...row.product, images: data.images };
-    if (data.images.length) product.image = data.images[0];
-    else delete product.image;
+    const product = row.product;
+    setCatalogPhotos(product,data.images);
     const result = await catalogUpdate(env.DB, product, data.revision).run();
     if (!result.meta?.changes) return json({ error: "Картку змінено, відкрийте її повторно" }, 409);
     return json({ ok: true, revision: data.revision + 1 });
@@ -898,18 +899,23 @@ export default {
       const id = "catalog-probe-" + crypto.randomUUID();
       const initial = { id, title: "ACC release probe", price: 1 };
       const modified = { ...initial, title: "ACC updated probe" };
+      const probeCover = "https://example.invalid/acc-probe-cover.webp";
+      const probeGallery = [probeCover, "https://example.invalid/acc-probe-original.webp"];
+      setCatalogPhotos(initial, [...probeGallery].reverse());
+      setCatalogPhotos(modified, probeGallery);
       try {
         const results = await env.DB.batch([
           catalogInsert(env.DB, initial),
           catalogUpdate(env.DB, modified, 1),
           catalogUpdate(env.DB, { ...modified, hidden: true }, 2),
-          env.DB.prepare("SELECT revision, json_extract(product_json, '$.title') AS title, json_extract(product_json, '$.hidden') AS hidden FROM catalog_products WHERE id = ?").bind(id),
+          env.DB.prepare("SELECT revision, json_extract(product_json, '$.title') AS title, json_extract(product_json, '$.hidden') AS hidden, json_extract(product_json, '$.image') AS cover, json_extract(product_json, '$.images') AS images, json_extract(product_json, '$.price') AS price FROM catalog_products WHERE id = ?").bind(id),
           env.DB.prepare("DELETE FROM catalog_products WHERE id = ?").bind(id),
           env.DB.prepare("SELECT id FROM catalog_products WHERE id = ?").bind(id)
         ]);
         const row = results[3].results?.[0];
         const ok = [0,1,2,4].every(i => results[i].meta?.changes === 1) &&
-          row?.revision === 3 && row.title === modified.title && row.hidden === 1 && !results[5].results?.length;
+          row?.revision === 3 && row.title === modified.title && row.hidden === 1 && row.price === initial.price &&
+          row.cover === probeCover && row.images === JSON.stringify(probeGallery) && !results[5].results?.length;
         return json({ok}, ok ? 200 : 503);
       } catch { return json({ok:false},503); }
     }
