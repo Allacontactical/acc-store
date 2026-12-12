@@ -32,7 +32,7 @@ const catalog = [
 let mf, db, server, origin, browser;
 let telegramMode = "ok", telegramAttempts = [], unexpectedEgress = [];
 const forwardPaths = new Set(["/orders/guest", "/admin/orders", "/admin/orders/notify", "/admin/me",
-  "/catalog/products", "/admin/catalog/product", "/admin/catalog/visibility", "/internal/catalog-storage-check", "/admin/import/batches", "/admin/manual-product", "/admin/import/items", "/admin/import/item", "/admin/import/publish", "/catalog/size-stock", "/account/me", "/account/cart", "/admin.html", "/xlsx-reader.js"]);
+  "/catalog/products", "/admin/catalog/product", "/admin/catalog/photos", "/admin/catalog/visibility", "/internal/catalog-storage-check", "/admin/import/batches", "/admin/manual-product", "/admin/import/items", "/admin/import/item", "/admin/import/publish", "/catalog/size-stock", "/account/me", "/account/cart", "/admin.html", "/xlsx-reader.js"]);
 const mime = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript",
   ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".jpg": "image/jpeg"
@@ -85,6 +85,7 @@ before(async () => {
         type: "ESModule", path: join(root, path)
       })),
       d1Databases: { DB: "acc-guest-in-memory" },
+      r2Buckets: { PRODUCT_IMAGES: "acc-test-photos" },
       bindings: {
         GUEST_ORDER_ENABLED: "true", GUEST_ORDER_TELEGRAM_ENABLED: "true",
         ACC_CONTENTS_TOKEN: "fake-github-test-only", TELEGRAM_BOT_TOKEN: "fake-test-only", ADMIN_TELEGRAM_ID: "99001"
@@ -490,7 +491,7 @@ test("mobile 390px: home, category and catalog share the cart through guest chec
   await text(page, "[data-acc-count]", /^3$/);
   await page.locator('header a[href="./checkout.html"]').click();
   assert.equal(await page.locator("html").getAttribute("translate"), "no");
-  assert.equal(await page.getByRole("heading", { name: "Кошик", exact: true }).isVisible(), true);
+  await page.getByRole("heading", { name: "Кошик", exact: true }).waitFor();
   await page.locator(".checkout-row").nth(1).waitFor();
   assert.equal(await page.locator(".checkout-row").count(), 2);
   await noOverflow(page);
@@ -685,4 +686,63 @@ test("the existing admin creates, publishes, edits and hides a sized product wit
   assert.ok(!(await (await api("/catalog/products")).json()).some(product=>String(product.id)===String(initial.id)));
   const cartResponse = await submit(payload({items:[{id:String(initial.id),size:"XL",quantity:1}],total_cents:22500}));
   assert.equal(cartResponse.status,409);
+});
+
+for (const width of [390,1366]) test(`gallery at ${width}px preserves original banner bytes and existing R2 objects`, async t => {
+  const sample=["https://example.test/img1.webp","https://example.test/img2.webp","https://example.test/img3.webp"];
+  const product={id:width===390?"809":"810",title:"Галерея ACC "+width,price:333,currency:"UAH",quantity:"2",category:"Одяг",
+    description:"Початковий опис",size_stock:[{size:"XL",quantity:2}],image:sample[0],images:sample};
+  await catalogInsert(db, product).run();
+  const page=await mobile(t,width,844);
+  const png=Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jXioAAAAASUVORK5CYII=","base64");
+  let uploads=0;
+  await page.route(origin+"/_api/admin/images",async route=>{
+    uploads++;
+    const req=route.request();
+    const answer=await mf.dispatchFetch("https://photo-fixture.invalid/admin/images",{
+      method:"POST",headers:{Authorization:"Bearer "+adminToken,"Content-Type":req.headers()["content-type"]},body:req.postDataBuffer()
+    });
+    await route.fulfill({status:answer.status,contentType:"application/json",body:await answer.text()});
+  });
+  await page.addInitScript(token=>sessionStorage.setItem("acc_admin_session",token),adminToken);
+  await page.goto(origin+"/_api/admin.html");
+  await page.locator("#loadCatalogBtn").click();
+  const card=page.locator(".catalog-product").filter({hasText:product.title});
+  const save=async()=>{
+    page.once("dialog",dialog=>dialog.accept());
+    const finished=page.waitForResponse(r=>r.url().endsWith("/admin/catalog/photos")&&r.request().method()==="PUT");
+    await page.locator("#catalogEditSave").click();
+    assert.equal((await finished).status(),200);
+    await page.locator("#catalogEditDialog").waitFor({state:"hidden"});
+    await text(page,"#catalogStatus",/Изменения опубликованы/);
+  };
+  await card.getByRole("button",{name:"Редактировать"}).click();
+  await page.locator("#catalogEditDialog").waitFor({state:"visible"});
+  await page.locator("#catalogPhotoEditor li").nth(2).getByRole("button",{name:"Зробити головним"}).click();
+  await save();
+  assert.equal(uploads,0);
+  await card.getByRole("button",{name:"Редактировать"}).click();
+  await page.locator("#catalogEditDialog").waitFor({state:"visible"});
+  assert.equal(await page.locator("#catalogPhotoEditor li img").first().getAttribute("src"),sample[2]);
+  await page.locator("#catalogPhotoFiles").setInputFiles({name:"banner.png",mimeType:"image/png",buffer:png});
+  await page.locator("#catalogPhotoEditor li").nth(3).waitFor();
+  await page.locator("#catalogPhotoEditor li").last().getByRole("button",{name:"Зробити головним"}).click();
+  await save();
+  assert.equal(uploads,1);
+  const report=await (await api("/admin/catalog/product?id="+product.id,{token:adminToken})).json();
+  const {article,image,images,...details}=report.product;
+  const {image:beforeCover,images:beforeImages,...before}=product;
+  assert.deepEqual(details,before);
+  assert.deepEqual(images,[image,sample[2],sample[0],sample[1]]);
+  const photo=await mf.dispatchFetch(image);
+  assert.equal(photo.headers.get("Content-Type"),"image/png");
+  assert.deepEqual(Buffer.from(await photo.arrayBuffer()),png);
+  await card.getByRole("button",{name:"Редактировать"}).click();
+  await page.locator("#catalogEditDialog").waitFor({state:"visible"});
+  await page.locator("#catalogPhotoEditor li").first().getByRole("button",{name:"Прибрати з картки"}).click();
+  await save();
+  assert.equal((await mf.dispatchFetch(image)).status,200);
+  const stale=await api("/admin/catalog/photos",{method:"PUT",token:adminToken,data:{id:product.id,revision:report.revision,images:[image]}});
+  assert.equal(stale.status,409);
+  assert.equal((await api("/admin/catalog/photos",{method:"PUT",token:customerToken,data:{id:product.id,revision:9,images:[image]}})).status,403);
 });

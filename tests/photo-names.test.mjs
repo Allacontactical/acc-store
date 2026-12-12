@@ -29,7 +29,7 @@ test("worker accepts new descriptive slug keys", () => {
 });
 
 test("worker rejects unsafe keys", () => {
-  for (const bad of ["../secret.webp", "a/b.webp", "UPPER.webp", "-lead.webp", "trail-.webp", "x.png", "a b.webp", "a".repeat(90) + ".webp", "café.webp"]) {
+  for (const bad of ["../secret.webp", "a/b.webp", "UPPER.webp", "-lead.webp", "trail-.webp", "x.svg", "a b.webp", "a".repeat(90) + ".webp", "café.webp"]) {
     assert.equal(worker.isImageKey(bad), false, "should reject " + bad);
   }
 });

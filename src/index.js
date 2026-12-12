@@ -39,7 +39,7 @@ function randomToken(bytes = 32) {
 }
 // Accept both legacy opaque keys (24 hex chars) and new SEO slugs (brand-model-N).
 // Keeping both in one pattern preserves old R2 links while allowing descriptive names.
-const IMAGE_KEY_RE = /^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?\.webp$/;
+const IMAGE_KEY_RE = /^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?\.(?:webp|jpg|png)$/;
 function isImageKey(key) {
   return typeof key === "string" && IMAGE_KEY_RE.test(key);
 }
@@ -429,6 +429,23 @@ async function handleAdmin(request, env, url) {
     });
   }
   if (url.pathname === "/admin/me" && request.method === "GET") return json({ admin: true, telegram_user_id: user.telegram_user_id });
+  if (url.pathname === "/admin/catalog/photos" && request.method === "PUT") {
+    const data = await request.json().catch(() => null);
+    if (typeof data?.id !== "string" || !/^\d{1,20}$/.test(data.id) ||
+        !Number.isSafeInteger(data.revision) || data.revision < 1 ||
+        !Array.isArray(data.images) || data.images.length > 30 || data.images.some(u => !isCatalogImage(u))) {
+      return json({ error: "Некоректний список фотографій або версія товару" }, 400);
+    }
+    const row = await readCatalogCard(env.DB, data.id);
+    if (!row) return json({ error: "Товар не знайдено" }, 404);
+    if (row.revision !== data.revision) return json({ error: "Картку змінено, відкрийте її повторно" }, 409);
+    const product = { ...row.product, images: data.images };
+    if (data.images.length) product.image = data.images[0];
+    else delete product.image;
+    const result = await catalogUpdate(env.DB, product, data.revision).run();
+    if (!result.meta?.changes) return json({ error: "Картку змінено, відкрийте її повторно" }, 409);
+    return json({ ok: true, revision: data.revision + 1 });
+  }
   if (url.pathname === "/admin/catalog/product" && ["GET", "PUT"].includes(request.method)) return handleCatalogProduct(request, env, url);
   if (url.pathname === "/admin/catalog/visibility" && ["GET", "PUT"].includes(request.method)) {
     return handleCatalogVisibility(request, env);
@@ -539,19 +556,29 @@ async function handleAdmin(request, env, url) {
     try { form = await request.formData(); } catch { return json({ error: "Invalid multipart upload" }, 400); }
     const files = form.getAll("files").filter(x => x && typeof x === "object" && typeof x.stream === "function");
     if (!files.length || files.length > 10) return json({ error: "Загрузите от 1 до 10 фотографий" }, 400);
-    if (files.some(file => file.type !== "image/webp" || file.size < 1 || file.size > 8 * 1024 * 1024)) {
-      return json({ error: "Допускаются только WebP-фото размером до 8 МБ каждое" }, 400);
+    const types = { "image/webp":"webp", "image/jpeg":"jpg", "image/png":"png" };
+    const originals = form.get("originals") === "true";
+    for (const file of files) {
+      if (!Object.hasOwn(types,file.type) || (!originals && file.type !== "image/webp") || file.size < 12 || file.size > 8 * 1024 * 1024) {
+        return json({error:"Допустимі WebP, JPEG або PNG до 8 МБ."},400);
+      }
+      const head = new Uint8Array(await file.slice(0,12).arrayBuffer());
+      const hex = Array.from(head,b=>b.toString(16).padStart(2,"0")).join("");
+      if (file.type === "image/png" ? !hex.startsWith("89504e470d0a1a0a")
+        : file.type === "image/jpeg" ? !hex.startsWith("ffd8ff")
+        : !/^52494646[0-9a-f]{8}57454250$/.test(hex)) {
+        return json({error:"Вміст файлу не відповідає формату зображення."},400);
+      }
     }
     const keys = [];
     try {
       for (const file of files) {
         // Honor a provided descriptive name when it is a valid slug; otherwise fall back to an opaque key.
-        const requested = slugifyImageKey(form.get("name_" + file.name) || "");
-        let key = requested;
-        if (!key) key = randomToken(12) + ".webp";
-        else if (await env.PRODUCT_IMAGES.head(key)) key = randomToken(12) + ".webp";
+        const ext = types[file.type];
+        const requested = !originals && slugifyImageKey(form.get("name_" + file.name) || "");
+        const key = requested && !await env.PRODUCT_IMAGES.head(requested) ? requested : randomToken(12) + "." + ext;
         await env.PRODUCT_IMAGES.put(key, file.stream(), {
-          httpMetadata: { contentType: "image/webp", cacheControl: "public, max-age=31536000, immutable" }
+          httpMetadata: { contentType: file.type, cacheControl: "public, max-age=31536000, immutable" }
         });
         keys.push(key);
       }
@@ -916,6 +943,7 @@ export default {
       if (!object) return new Response("Not found", { status: 404 });
       return new Response(request.method === "HEAD" ? null : object.body, { headers: {
         "Content-Type": object.httpMetadata?.contentType || "image/webp",
+        "X-Content-Type-Options": "nosniff",
         "Cache-Control": object.httpMetadata?.cacheControl || "public, max-age=31536000, immutable",
         "ETag": object.httpEtag
       }});
