@@ -40,7 +40,7 @@ function randomToken(bytes = 32) {
 }
 // Accept both legacy opaque keys (24 hex chars) and new SEO slugs (brand-model-N).
 // Keeping both in one pattern preserves old R2 links while allowing descriptive names.
-const IMAGE_KEY_RE = /^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?\.webp$/;
+const IMAGE_KEY_RE = /^[a-z0-9](?:[a-z0-9-]{0,78}[a-z0-9])?\.(?:webp|jpg|png)$/;
 function isImageKey(key) {
   return typeof key === "string" && IMAGE_KEY_RE.test(key);
 }
@@ -299,6 +299,12 @@ function isSafe281ImportBatch(batch, itemCount) {
     batch.status === "ready");
 }
 
+function setCatalogPhotos(product, images) {
+  product.images = images;
+  if (images.length) product.image = images[0];
+  else delete product.image;
+}
+
 async function handleCatalogProduct(request, env, url) {
  try {
   if (request.method === "GET") {
@@ -330,11 +336,7 @@ async function handleCatalogProduct(request, env, url) {
   for (const field of ["title","brand","category","description","quantity","expected_arrival"]) product[field]=payload[field];
   product.price=price;
   product.availability_status=payload.availability_status;
-  if (payload.images_changed === true) {
-   product.images=payload.images;
-   if (payload.images.length) product.image=payload.images[0];
-   else delete product.image;
-  }
+  if (payload.images_changed) setCatalogPhotos(product,payload.images);
   const sizes = parseSizeStock(payload.size_stock ?? []);
   if (!sizes || product.size_stock?.some(previous => !sizes.some(size => size.size === previous.size))) return json({error:"Укажите уникальные размеры и целые остатки. Для снятия размера установите 0."},400);
   if (sizes.length) {
@@ -430,6 +432,22 @@ async function handleAdmin(request, env, url) {
     });
   }
   if (url.pathname === "/admin/me" && request.method === "GET") return json({ admin: true, telegram_user_id: user.telegram_user_id });
+  if (url.pathname === "/admin/catalog/photos" && request.method === "PUT") {
+    const data = await request.json().catch(() => null);
+    if (typeof data?.id !== "string" || !/^\d{1,20}$/.test(data.id) ||
+        !Number.isSafeInteger(data.revision) || data.revision < 1 ||
+        !Array.isArray(data.images) || data.images.length > 30 || data.images.some(u => !isCatalogImage(u))) {
+      return json({ error: "Некоректний список фотографій або версія товару" }, 400);
+    }
+    const row = await readCatalogCard(env.DB, data.id);
+    if (!row) return json({ error: "Товар не знайдено" }, 404);
+    if (row.revision !== data.revision) return json({ error: "Картку змінено, відкрийте її повторно" }, 409);
+    const product = row.product;
+    setCatalogPhotos(product,data.images);
+    const result = await catalogUpdate(env.DB, product, data.revision).run();
+    if (!result.meta?.changes) return json({ error: "Картку змінено, відкрийте її повторно" }, 409);
+    return json({ ok: true, revision: data.revision + 1 });
+  }
   if (url.pathname === "/admin/catalog/product" && ["GET", "PUT"].includes(request.method)) return handleCatalogProduct(request, env, url);
   if (url.pathname === "/admin/catalog/visibility" && ["GET", "PUT"].includes(request.method)) {
     return handleCatalogVisibility(request, env);
@@ -540,19 +558,29 @@ async function handleAdmin(request, env, url) {
     try { form = await request.formData(); } catch { return json({ error: "Invalid multipart upload" }, 400); }
     const files = form.getAll("files").filter(x => x && typeof x === "object" && typeof x.stream === "function");
     if (!files.length || files.length > 10) return json({ error: "Загрузите от 1 до 10 фотографий" }, 400);
-    if (files.some(file => file.type !== "image/webp" || file.size < 1 || file.size > 8 * 1024 * 1024)) {
-      return json({ error: "Допускаются только WebP-фото размером до 8 МБ каждое" }, 400);
+    const types = { "image/webp":"webp", "image/jpeg":"jpg", "image/png":"png" };
+    const originals = form.get("originals") === "true";
+    for (const file of files) {
+      if (!Object.hasOwn(types,file.type) || (!originals && file.type !== "image/webp") || file.size < 12 || file.size > 8 * 1024 * 1024) {
+        return json({error:"Допустимі WebP, JPEG або PNG до 8 МБ."},400);
+      }
+      const head = new Uint8Array(await file.slice(0,12).arrayBuffer());
+      const hex = Array.from(head,b=>b.toString(16).padStart(2,"0")).join("");
+      if (file.type === "image/png" ? !hex.startsWith("89504e470d0a1a0a")
+        : file.type === "image/jpeg" ? !hex.startsWith("ffd8ff")
+        : !/^52494646[0-9a-f]{8}57454250$/.test(hex)) {
+        return json({error:"Вміст файлу не відповідає формату зображення."},400);
+      }
     }
     const keys = [];
     try {
       for (const file of files) {
         // Honor a provided descriptive name when it is a valid slug; otherwise fall back to an opaque key.
-        const requested = slugifyImageKey(form.get("name_" + file.name) || "");
-        let key = requested;
-        if (!key) key = randomToken(12) + ".webp";
-        else if (await env.PRODUCT_IMAGES.head(key)) key = randomToken(12) + ".webp";
+        const ext = types[file.type];
+        const requested = !originals && slugifyImageKey(form.get("name_" + file.name) || "");
+        const key = requested && !await env.PRODUCT_IMAGES.head(requested) ? requested : randomToken(12) + "." + ext;
         await env.PRODUCT_IMAGES.put(key, file.stream(), {
-          httpMetadata: { contentType: "image/webp", cacheControl: "public, max-age=31536000, immutable" }
+          httpMetadata: { contentType: file.type, cacheControl: "public, max-age=31536000, immutable" }
         });
         keys.push(key);
       }
@@ -872,18 +900,23 @@ export default {
       const id = "catalog-probe-" + crypto.randomUUID();
       const initial = { id, title: "ACC release probe", price: 1 };
       const modified = { ...initial, title: "ACC updated probe" };
+      const probeCover = "https://example.invalid/acc-probe-cover.webp";
+      const probeGallery = [probeCover, "https://example.invalid/acc-probe-original.webp"];
+      setCatalogPhotos(initial, [...probeGallery].reverse());
+      setCatalogPhotos(modified, probeGallery);
       try {
         const results = await env.DB.batch([
           catalogInsert(env.DB, initial),
           catalogUpdate(env.DB, modified, 1),
           catalogUpdate(env.DB, { ...modified, hidden: true }, 2),
-          env.DB.prepare("SELECT revision, json_extract(product_json, '$.title') AS title, json_extract(product_json, '$.hidden') AS hidden FROM catalog_products WHERE id = ?").bind(id),
+          env.DB.prepare("SELECT revision, json_extract(product_json, '$.title') AS title, json_extract(product_json, '$.hidden') AS hidden, json_extract(product_json, '$.image') AS cover, json_extract(product_json, '$.images') AS images, json_extract(product_json, '$.price') AS price FROM catalog_products WHERE id = ?").bind(id),
           env.DB.prepare("DELETE FROM catalog_products WHERE id = ?").bind(id),
           env.DB.prepare("SELECT id FROM catalog_products WHERE id = ?").bind(id)
         ]);
         const row = results[3].results?.[0];
         const ok = [0,1,2,4].every(i => results[i].meta?.changes === 1) &&
-          row?.revision === 3 && row.title === modified.title && row.hidden === 1 && !results[5].results?.length;
+          row?.revision === 3 && row.title === modified.title && row.hidden === 1 && row.price === initial.price &&
+          row.cover === probeCover && row.images === JSON.stringify(probeGallery) && !results[5].results?.length;
         return json({ok}, ok ? 200 : 503);
       } catch { return json({ok:false},503); }
     }
@@ -921,6 +954,7 @@ export default {
       if (!object) return new Response("Not found", { status: 404 });
       return new Response(request.method === "HEAD" ? null : object.body, { headers: {
         "Content-Type": object.httpMetadata?.contentType || "image/webp",
+        "X-Content-Type-Options": "nosniff",
         "Cache-Control": object.httpMetadata?.cacheControl || "public, max-age=31536000, immutable",
         "ETag": object.httpEtag
       }});
