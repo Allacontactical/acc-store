@@ -1,7 +1,7 @@
 name: ACC comparable cold PSI and Lighthouse measurements
 on:
   push:
-    tags: [acc-psi-before-dec12, acc-psi-final-dec12]
+    tags: [acc-psi-before-dec12, acc-psi-all-features-dec12]
 permissions:
   contents: read
 jobs:
@@ -15,12 +15,14 @@ jobs:
           persist-credentials: false
       - run: npm install --prefix "$RUNNER_TEMP/metrics" --no-save --no-package-lock lighthouse@13.7.0
       - name: Measure production three times with one fixed mobile profile
+        env:
+          PSI_KEY: ${{ secrets.PAGESPEED_API_KEY || secrets.GOOGLE_PAGESPEED_API_KEY }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p reports
           export CHROME_PATH="$(command -v google-chrome || command -v chromium)"
-          if [ "$GITHUB_REF_NAME" = acc-psi-final-dec12 ]; then
+          if [ "$GITHUB_REF_NAME" = acc-psi-all-features-dec12 ]; then
             curl -fsS --max-time 20 https://allacontactical.com.ua/ -o reports/live-home.html
             grep -Fq 'fetchpriority="high"' reports/live-home.html
             for path in / /assets/acc-hero-960-v1.webp /catalog.html /hunting-clothing.html; do
@@ -28,9 +30,11 @@ jobs:
               curl -fsSI --max-time 15 "https://allacontactical.com.ua$path" | grep -Ei '^(HTTP|cache-control|content-type|strict-transport-security|content-security-policy|cross-origin-opener-policy|x-frame-options)'
             done
           fi
+          psi_auth=()
+          if [ -n "$PSI_KEY" ]; then psi_auth=(--data-urlencode "key=$PSI_KEY"); fi
           for i in 1 2 3; do
             curl --silent --show-error --max-time 100 -o "reports/psi-${i}.json" -w 'PSI_HTTP %{http_code}\n' --get https://www.googleapis.com/pagespeedonline/v5/runPagespeed \
-              --data-urlencode 'url=https://allacontactical.com.ua/' --data-urlencode 'strategy=mobile' \
+              --data-urlencode 'url=https://allacontactical.com.ua/' --data-urlencode 'strategy=mobile' "${psi_auth[@]}" \
               --data-urlencode 'category=performance' --data-urlencode 'category=accessibility' --data-urlencode 'category=best-practices' --data-urlencode 'category=seo' || true
             if jq -e '.lighthouseResult' "reports/psi-${i}.json" >/dev/null 2>&1; then node ops/acc-psi-summary.cjs "reports/psi-${i}.json"; fi
             "$RUNNER_TEMP/metrics/node_modules/.bin/lighthouse" https://allacontactical.com.ua/ --quiet --chrome-flags="--headless --no-sandbox --disable-dev-shm-usage" \
