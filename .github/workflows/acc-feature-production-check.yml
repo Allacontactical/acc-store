@@ -1,7 +1,7 @@
 name: ACC production acceptance for photo admin and sharing
 on:
   push:
-    tags: [acc-photo-admin-live-dec12, acc-favorites-live-dec12, acc-product-permalink-live-dec12]
+    tags: [acc-photo-admin-live-dec12, acc-favorites-stable-live-dec12, acc-product-permalink-live-dec12]
 permissions:
   contents: read
 jobs:
@@ -45,7 +45,7 @@ jobs:
           test "$(curl -sS --max-time 12 -o /dev/null -w '%{http_code}' "$worker/product/99999999999999999999")" = 404
           echo "Production direct product route and crawler metadata verified."
       - name: Verify live favorites and crawler metadata on desktop and mobile
-        if: github.ref_name == 'acc-favorites-live-dec12'
+        if: github.ref_name == 'acc-favorites-stable-live-dec12'
         run: |
           npm install --prefix "$RUNNER_TEMP/acc-browser" --no-save --no-package-lock playwright-core@1.58.2
           CHROME_TOOLS="$RUNNER_TEMP/acc-browser" CHROME_BINARY="$(command -v google-chrome || command -v chromium)" node ops/acc-favorites-live.cjs

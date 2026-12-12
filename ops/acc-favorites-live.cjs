@@ -55,6 +55,10 @@ const id="9000000000000294", direct=worker+"/product/"+id;
       await card.getByRole("button",{name:/В обраному/}).click();
       await page.getByText("В обраному поки немає доступних товарів.").waitFor();
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+      await page.goto(site+"/hunting-clothing.html?acc-accept=dec12",{waitUntil:"domcontentloaded"});
+      await page.locator("article.card [data-favorite-id]").first().waitFor();
+      await page.getByRole("link",{name:"Обране",exact:true}).waitFor();
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
       assert.equal(orderPosts,0);
       await context.close();
 
