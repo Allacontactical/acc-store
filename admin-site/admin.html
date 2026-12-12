@@ -30,6 +30,7 @@ small{color:var(--muted)}@media(max-width:600px){main{width:96%;margin-top:14px}
 @media(max-width:600px){.catalog-product{align-items:flex-start;flex-direction:column;gap:6px}}
 .description-editor{border:1px solid var(--line);border-radius:4px;min-height:100px;padding:10px;white-space:pre-wrap;overflow-wrap:anywhere}
 .variant-list{display:grid;gap:8px;margin:8px 0}.variant-row{display:grid;grid-template-columns:1fr 1fr auto;gap:8px;align-items:end}.variant-row input{width:100%;min-width:0}.variant-editor{margin:8px 0;border:1px solid var(--line)}
+.photo-editor ol{padding:0;display:grid;gap:8px}.photo-editor li{display:grid;grid-template-columns:56px minmax(0,1fr);align-items:center;gap:10px;list-style:none;padding:8px;border:1px solid var(--line);border-radius:4px}.photo-editor img{width:56px;height:56px;object-fit:contain}.photo-editor .actions button{min-height:44px}.photo-editor .actions{margin-top:4px}.photo-editor strong{display:block}
 </style></head>
 <body><main>
 <header><div><h1>ALLACONTACTICAL — Админ-панель</h1><small>Заказы и управление каталогом</small></div><button id="logout" class="secondary hidden">Выйти</button></header>
@@ -104,6 +105,7 @@ small{color:var(--muted)}@media(max-width:600px){main{width:96%;margin-top:14px}
    <div class="edit-wide"><span>Описание</span><div id="manualDescription" class="description-editor" role="textbox" aria-multiline="true" aria-label="Описание" contenteditable="true"></div></div>
    <fieldset class="edit-wide variant-editor" id="manualSizes"><legend>Размеры и остатки</legend></fieldset>
    <label class="edit-wide">Фотографии с компьютера (до 10 файлов)<input id="manualPhotos" type="file" accept="image/jpeg,image/png,image/webp" multiple></label>
+   <section id="manualPhotoEditor" class="edit-wide photo-editor" aria-label="Порядок фотографій"></section>
   </div>
   <div class="row"><button id="manualSubmit" type="submit">Добавить в очередь проверки</button></div>
   <p id="manualMsg" class="muted"></p>
@@ -126,7 +128,8 @@ small{color:var(--muted)}@media(max-width:600px){main{width:96%;margin-top:14px}
    <label>Количество<input id="catalogEditQuantity" maxlength="40"></label>
    <label>Наличие<select id="catalogEditAvailability"><option value="">Без изменения статуса / не указан</option><option value="in_stock">В наличии</option><option value="expected">В ожидании</option><option value="preorder">Под заказ</option><option value="out_of_stock">Нет в наличии</option></select></label>
    <label>Ожидаемая дата (если подтверждена)<input id="catalogEditArrival" maxlength="100"></label>
-   <label class="edit-wide">Фото — по одной ссылке на строку<textarea id="catalogEditImages" spellcheck="false"></textarea></label>
+   <label class="edit-wide">Додати фото<input id="catalogPhotoFiles" type="file" accept="image/jpeg,image/png,image/webp" multiple></label>
+   <section id="catalogPhotoEditor" class="edit-wide photo-editor" aria-label="Порядок фотографій"></section>
   </div>
   <p class="notice">Изменения сохраняются в каталоге ACC. Prom.ua не меняется. Не указывайте дату поступления без подтверждения.</p>
   <div class="row"><button id="catalogEditSave" type="submit">Сохранить</button><button id="catalogEditCancel" type="button" class="secondary">Отмена</button></div>
@@ -163,7 +166,7 @@ function msg(id,text){$(id).textContent=text;}
 async function api(path,options={}){const headers=Object.assign({},options.headers||{},{Authorization:"Bearer "+token});const r=await fetch(API+path,Object.assign({},options,{headers,cache:"no-store"}));let data={};try{data=await r.json()}catch(_){}if(!r.ok){const parts=[data.error,data.detail,data.message].filter(Boolean);if(data.github_status)parts.push("GitHub API HTTP "+data.github_status);if(data.accepted_permissions)parts.push("accepted_permissions="+data.accepted_permissions);if(data.request_id)parts.push("request_id="+data.request_id);throw new Error(parts.join("; ")||("HTTP "+r.status));}return data;}
 const catalogVisibilityPath = "/admin/catalog/visibility";
 const catalogEditPath = "/admin/catalog/product";
-let catalogEditingId = "", catalogEditingRevision = 0, catalogOriginalImages = [];
+let catalogEditingId = "", catalogEditingRevision = 0, catalogOriginalImages = [], catalogOriginalFields = "";
 const descriptionOriginal = new Map();
 function sanitizeDescription(source) {
  const template = document.createElement("template");
@@ -281,8 +284,79 @@ function readSizes(id) {
 populateSizes("manualSizes");
 
 function catalogPhotoUrls(p) {
- if (Array.isArray(p.images)) return p.images.map(v => typeof v === "string" ? v : v && (v.url || v.src) || "").filter(Boolean);
- return p.image ? [p.image] : [];
+ const list = (Array.isArray(p.images) ? p.images : []).map(v => typeof v === "string" ? v : v?.url || v?.src).filter(Boolean);
+ const cover = typeof p.image === "string" ? p.image : p.image?.url || p.image?.src;
+ return cover && list[0] !== cover ? [cover,...list.filter(url=>url!==cover)] : list;
+}
+function createPhotoEditor(rootId,inputId,limit) {
+ const root=$(rootId), input=$(inputId);
+ const feedback=document.createElement("p"), list=document.createElement("ol");
+ feedback.setAttribute("role","status");
+ root.append(feedback,list);
+ let rows=[],busy=false;
+ function change(from,to) {
+  const row=rows.splice(from,1)[0];
+  rows.splice(to,0,row);
+  render();
+  feedback.textContent="Фото переміщено на позицію "+(to+1);
+  list.children[to]?.querySelector("button:not(:disabled)")?.focus();
+ }
+ function render() {
+  list.replaceChildren(...rows.map((row,i)=>{
+   const item=document.createElement("li"),preview=document.createElement("img"),content=document.createElement("div");
+   preview.src=row.url;
+   preview.alt="Фото "+(i+1);
+   const label=document.createElement("strong");
+   label.textContent=i===0?"1. Головне фото":(i+1)+". Фото";
+   const buttons=document.createElement("div");buttons.className="actions";
+   for(const [name,disabled,action] of [
+    ["Зробити головним",i===0,()=>change(i,0)],
+    ["Вгору",i===0,()=>change(i,i-1)],
+    ["Вниз",i===rows.length-1,()=>change(i,i+1)],
+    ["Прибрати з картки",false,()=>{const [removed]=rows.splice(i,1);if(removed.file)URL.revokeObjectURL(removed.url);render();}]
+   ]){
+    const button=document.createElement("button");button.type="button";button.className="secondary";
+    button.textContent=name;button.disabled=busy||disabled;button.onclick=action;buttons.append(button);
+   }
+   content.append(label,buttons);item.append(preview,content);return item;
+  }));
+  input.disabled=busy;
+ }
+ input.addEventListener("change",()=>{
+  const files=[...input.files];input.value="";
+  if(rows.length+files.length>limit){feedback.textContent="Можна додати до "+limit+" фотографій.";return;}
+  if(files.some(file=>!["image/jpeg","image/png","image/webp"].includes(file.type)||file.size>8*1024*1024)){
+   feedback.textContent="Оберіть WebP, JPEG або PNG до 8 МБ.";return;
+  }
+  rows.push(...files.map(file=>({file,url:URL.createObjectURL(file)})));
+  feedback.textContent="Фото додано до галереї. Оберіть головне перед збереженням.";
+  render();
+ });
+ return {
+  reset(urls=[]){rows.forEach(row=>{if(row.file)URL.revokeObjectURL(row.url);});rows=urls.map(url=>({url}));feedback.textContent="";render();},
+  async save(){
+   const pending=rows.filter(row=>row.file);
+   for(let offset=0;offset<pending.length;offset+=10){
+    const batch=pending.slice(offset,offset+10),form=new FormData();
+    form.append("originals","true");
+    batch.forEach(row=>form.append("files",row.file));
+    const result=await api("/admin/images",{method:"POST",body:form});
+    if(result.images?.length!==batch.length)throw new Error("Сервер не підтвердив усі фотографії.");
+    batch.forEach((row,i)=>{URL.revokeObjectURL(row.url);row.file=null;row.url=result.images[i];});
+   }
+   return rows.map(row=>row.url);
+  },
+  lock(state){busy=state;render();}
+ };
+}
+const catalogPhotos=createPhotoEditor("catalogPhotoEditor","catalogPhotoFiles",30);
+const manualPhotos=createPhotoEditor("manualPhotoEditor","manualPhotos",10);
+function editedCatalogFields(){
+ return {title:$("catalogEditTitle").value.trim(),brand:$("catalogEditBrand").value.trim(),
+  category:$("catalogEditCategory").value.trim(),description:readDescription("catalogEditDescription"),
+  size_stock:readSizes("catalogEditSizes"),price:$("catalogEditPrice").value,
+  quantity:$("catalogEditQuantity").value.trim(),availability_status:$("catalogEditAvailability").value,
+  expected_arrival:$("catalogEditArrival").value.trim()};
 }
 async function openCatalogEditor(id) {
  msg("catalogStatus", "Загружаю карточку…");
@@ -298,7 +372,8 @@ async function openCatalogEditor(id) {
   for (const [key, value] of Object.entries({Title:p.title, Brand:p.brand, Category:p.category, Price:p.price, Quantity:p.quantity, Availability:p.availability_status, Arrival:p.expected_arrival})) {
    $("catalogEdit" + key).value = value == null ? "" : String(value);
   }
-  $("catalogEditImages").value = catalogPhotoUrls(p).join("\n");
+  catalogPhotos.reset(catalogOriginalImages);
+  catalogOriginalFields=JSON.stringify(editedCatalogFields());
   msg("catalogEditMessage", "");
   $("catalogEditDialog").showModal();
   msg("catalogStatus", "");
@@ -310,22 +385,24 @@ $("catalogEditForm").onsubmit = async e => {
  const save = $("catalogEditSave");
  save.disabled = true;
  msg("catalogEditMessage", "Сохраняю…");
- const images = $("catalogEditImages").value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
- const payload = {id:catalogEditingId, revision:catalogEditingRevision, title:$("catalogEditTitle").value.trim(),
-  brand:$("catalogEditBrand").value.trim(), category:$("catalogEditCategory").value.trim(),
-  description:readDescription("catalogEditDescription"), size_stock:readSizes("catalogEditSizes"), price:$("catalogEditPrice").value,
-  quantity:$("catalogEditQuantity").value.trim(), availability_status:$("catalogEditAvailability").value,
-  expected_arrival:$("catalogEditArrival").value.trim(), images, images_changed:JSON.stringify(images)!==JSON.stringify(catalogOriginalImages)};
+ catalogPhotos.lock(true);
  try {
-  if (!confirm("Сохранить изменения товара ID " + catalogEditingId + " в каталоге ACC?")) return;
-  await api(catalogEditPath,{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload)});
+  if (!confirm("Зберегти зміни товару в каталозі ACC?")) return;
+  const fields=editedCatalogFields(), images=await catalogPhotos.save();
+  const photosChanged=JSON.stringify(images)!==JSON.stringify(catalogOriginalImages);
+  const detailsChanged=JSON.stringify(fields)!==catalogOriginalFields;
+  if(detailsChanged||photosChanged) {
+   const patch={id:catalogEditingId,revision:catalogEditingRevision,images};
+   if(detailsChanged)Object.assign(patch,fields,{images_changed:photosChanged});
+   await api(detailsChanged?catalogEditPath:"/admin/catalog/photos",{method:"PUT",headers:{"Content-Type":"application/json"},body:JSON.stringify(patch)});
+  }
   $("catalogEditDialog").close();
   const data = await api(catalogVisibilityPath);
   catalogProducts = data.products;
   renderCatalogProducts(catalogEditingId);
   msg("catalogStatus", "Изменения опубликованы в каталоге ACC.");
  } catch(err) { msg("catalogEditMessage", "Не удалось сохранить: " + err.message); }
- finally { save.disabled = false; }
+ finally { save.disabled = false; catalogPhotos.lock(false); }
 };
 
 let catalogProducts = [];
@@ -481,28 +558,21 @@ $("standaloneExport").onclick=()=>{
 };
 $("standaloneClear").onclick=()=>{if(confirm("Очистить список ссылок? Загруженные фото останутся в хранилище.")){standaloneUrls=[];renderStandalonePhotos();msg("standaloneStatus","Список очищен. Фото не удалены.");}};
 $("manualForm").onsubmit=async e=>{
- e.preventDefault();const btn=$("manualSubmit");btn.disabled=true;
+ e.preventDefault();const btn=$("manualSubmit");btn.disabled=true;manualPhotos.lock(true);
  try{
-  const files=Array.from($("manualPhotos").files||[]);if(files.length>10)throw new Error("Можно добавить не более 10 фотографий.");
-  let images=[];
-  if(files.length){
-   msg("manualMsg","Подготавливаю и оптимизирую фотографии…");
-   const form=new FormData();for(const file of files)form.append("files",await convertToWebP(file));
-   msg("manualMsg","Загружаю фотографии в защищённое хранилище…");
-   const result=await api("/admin/images",{method:"POST",body:form});images=result.images||[];
-  }
+  const images=await manualPhotos.save();
   msg("manualMsg","Добавляю товар в закрытую очередь…");
   const data=await api("/admin/manual-product",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({
    title:$("manualTitle").value,brand:$("manualBrand").value,category:$("manualCategory").value,
    description:readDescription("manualDescription"),size_stock:readSizes("manualSizes"),price:$("manualPrice").value,currency:$("manualCurrency").value,
    quantity:$("manualQuantity").value,availability:$("manualAvailability").value,images
   })});
-  $("manualForm").reset();$("manualCurrency").value="UAH";setDescription("manualDescription","");populateSizes("manualSizes");
+  $("manualForm").reset();manualPhotos.reset();$("manualCurrency").value="UAH";setDescription("manualDescription","");populateSizes("manualSizes");
   msg("manualMsg","Товар добавлен в очередь на проверку. Фотографий: "+images.length+". Публикация не выполнялась.");
   await loadBatches();await loadItems(data.batch_id);
  }catch(err){
   msg("manualMsg","Не удалось добавить товар: "+err.message);
- }finally{btn.disabled=false;}
+ }finally{btn.disabled=false;manualPhotos.lock(false);}
 };
 let ordersCursor = null;
 let ordersVersion = 0;
