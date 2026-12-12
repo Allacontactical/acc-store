@@ -658,6 +658,7 @@
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
   <link rel="stylesheet" href="./checkout.css">
   <script src="./catalog-data.js"></script>
+  <script src="./product-actions.js"></script>
   <script type="module" src="./checkout.mjs"></script>
   <link rel="stylesheet" href="./product-description.css">
   <script src="./product-description.js"></script>
@@ -1076,18 +1077,13 @@ var result=document.createDocumentFragment();copyChildren(parsed.body,result);re
 
         var tools = document.createElement("div");
         tools.className = "product-card-actions";
-        var favorite = document.createElement("button");
-        favorite.type = "button";
-        favorite.textContent = "Обране";
-        favorite.setAttribute("data-favorite-id", String(product.id));
-        favorite.setAttribute("aria-pressed", "false");
         var add = document.createElement("button");
         add.type = "button";
         add.textContent = "+ До кошика";
         add.setAttribute("data-acc-add", String(product.id));
-        tools.appendChild(favorite);
         tools.appendChild(add);
         body.appendChild(tools);
+        window.ACCProductActions.attach(body,product);
 
         article.appendChild(body);
         return article;
@@ -1130,22 +1126,6 @@ var result=document.createDocumentFragment();copyChildren(parsed.body,result);re
     }());
  
     (function(){
-      var favorites=[],grid=document.getElementById("productGrid");
-      try{favorites=JSON.parse(localStorage.getItem("accFavorites")||"[]");if(!Array.isArray(favorites))favorites=[];}catch(_){}
-      function updateFavoritesCount(){document.getElementById("favoritesCount").textContent=favorites.length;}
-      document.getElementById("favoritesToggle").addEventListener("click",function(){var only=favorites.length>0&&grid.getAttribute("data-favorites-only")!=="true";grid.setAttribute("data-favorites-only",only?"true":"false");Array.prototype.forEach.call(grid.querySelectorAll(".card"),function(card){var el=card.querySelector("[data-favorite-id]");if(el){var id=el.getAttribute("data-favorite-id");card.hidden=only&&favorites.indexOf(id)===-1;}});this.setAttribute("aria-pressed",only?"true":"false");});
-      grid.addEventListener("click",function(event){
-        var button=event.target.closest("[data-favorite-id]");
-        if(!button)return;
-        var id=button.getAttribute("data-favorite-id"),index=favorites.indexOf(id);
-        if(index<0)favorites.push(id);else favorites.splice(index,1);
-        button.classList.toggle("is-active",index<0);
-        button.setAttribute("aria-pressed",index<0?"true":"false");
-        button.textContent=index<0?"В обраному":"Обране";
-        localStorage.setItem("accFavorites",JSON.stringify(favorites));
-        updateFavoritesCount();
-      });
-      updateFavoritesCount();
       var headerSearch=document.querySelector(".header-search");
       headerSearch.addEventListener("submit",function(e){var input=headerSearch.querySelector("input");if(!input.value.trim())e.preventDefault();});
     }());

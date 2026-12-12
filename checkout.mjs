@@ -17,8 +17,8 @@ let submitting = false;
 let lastAttempt;
 let cartRenderVersion = 0;
 
-function read(key, storage = localStorage) {
-  try { return JSON.parse(storage.getItem(key)); } catch { return null; }
+function read(key, storage) {
+  try { return JSON.parse((storage || localStorage).getItem(key)); } catch { return null; }
 }
 
 function sanitize(items) {

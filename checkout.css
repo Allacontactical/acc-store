@@ -41,3 +41,10 @@
 .acc-size-dialog h3 { margin:0; overflow-wrap:anywhere }
 .acc-size-dialog select,.acc-size-dialog button { font:inherit; min-height:44px; padding:6px 9px; border:1px solid #7e8a72; border-radius:4px }
 .acc-size-dialog button[type=submit] { background:#ed9a50; color:#171b16; font-weight:bold }
+
+.acc-product-actions { display:flex; flex-wrap:wrap; gap:6px; margin-top:10px }
+.acc-product-actions button,.acc-product-actions a { font:inherit; font-size:12px; min-height:40px; display:inline-flex; align-items:center; padding:5px 8px; border:1px solid #78866d; border-radius:4px; background:transparent; color:#f4f2eb; text-align:left }
+.acc-product-actions button { cursor:pointer }
+.acc-product-actions button[aria-pressed=true] { border-color:#f28c28; color:#ffbc82 }
+.acc-favorites-link { display:block; width:max-content; max-width:100%; white-space:nowrap; margin:0 auto; padding:4px 6px; color:#f4f2eb }
+.acc-size-dialog input[readonly] { box-sizing:border-box; width:100%; margin:8px 0 }
