@@ -48,3 +48,5 @@
 .acc-product-actions button[aria-pressed=true] { border-color:#f28c28; color:#ffbc82 }
 .acc-favorites-link { display:block; width:max-content; max-width:100%; white-space:nowrap; margin:0 auto; padding:4px 6px; color:#f4f2eb }
 .acc-size-dialog input[readonly] { box-sizing:border-box; width:100%; margin:8px 0 }
+
+[data-acc-favorite-count] { display:inline-block; min-width:2ch; text-align:right }
