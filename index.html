@@ -577,7 +577,8 @@
     .main-nav{display:flex;justify-content:space-between;align-items:center;gap:12px;min-height:48px;flex-wrap:wrap}
     .main-nav a{font-size:12px;letter-spacing:.2px;color:#e8e7df;padding:14px 0}
     .main-nav a:hover{color:#e59a4e}
-    .hero-premium{position:relative;isolation:isolate;min-height:590px;display:flex;align-items:center;overflow:hidden;padding:78px 0;background:#151b15 url('https://images.pexels.com/photos/10802041/pexels-photo-10802041.jpeg?cs=srgb&dl=pexels-bailey-cloud-160660369-10802041.jpg&fm=jpg') center 42%/cover no-repeat}
+    .hero-premium{position:relative;isolation:isolate;min-height:590px;display:flex;align-items:center;overflow:hidden;padding:78px 0;background:#151b15}
+    .hero-photo{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center 42%;z-index:-2}
     .hero-shade{position:absolute;inset:0;z-index:-1;background:linear-gradient(90deg,rgba(12,17,12,.96) 0%,rgba(16,22,15,.82) 43%,rgba(17,23,16,.22) 100%),linear-gradient(0deg,rgba(10,14,10,.42),transparent 55%)}
     .hero-content{position:relative;z-index:1}
     .hero-kicker{color:#c9955b;font-size:11px;font-weight:700;letter-spacing:3px;margin-bottom:20px}
@@ -600,7 +601,8 @@
       
       .header-search{grid-column:1/-1;grid-row:2;height:40px}
       .nav-band{overflow-x:auto}.main-nav{width:max-content;min-height:42px;gap:18px;flex-wrap:nowrap}.main-nav a{font-size:11px;padding:12px 0}
-      .hero-premium{min-height:610px;padding:70px 0 88px;background-position:58% center}
+      .hero-premium{min-height:610px;padding:70px 0 88px}
+      .hero-photo{object-position:58% center}
       .hero-shade{background:linear-gradient(90deg,rgba(12,17,12,.9),rgba(12,17,12,.45)),linear-gradient(0deg,rgba(10,14,10,.5),transparent 65%)}
       .hero-premium h1{font-size:clamp(52px,15vw,78px)}
       .hero-kicker{font-size:9px;letter-spacing:1.8px}
@@ -655,7 +657,7 @@
   <script src="./availability.js?v=8664f71a" defer></script>
   <link rel="stylesheet" href="./product-gallery.css">
   <script src="./product-gallery.js?v=20261114-lightbox2" defer></script>
-  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+  <link rel="icon" type="image/webp" href="./assets/acc-brand-96-v1.webp">
   <link rel="stylesheet" href="./checkout.css">
   <script type="module" src="./checkout.mjs"></script>
   <link rel="stylesheet" href="./product-description.css">
@@ -667,7 +669,7 @@
   <header class="site-header">
     <div class="wrap header-main">
       <a class="brand-lockup" href="#home" aria-label="AllaconTactical — на головну">
-        <img src="./assets/allacon-approved-logo.jpg" alt="Затверджена емблема Allacon" width="76" height="76">
+        <img src="./assets/acc-brand-96-v1.webp" srcset="./assets/acc-brand-96-v1.webp 96w, ./assets/acc-brand-192-v1.webp 192w" sizes="76px" alt="Затверджена емблема Allacon" width="76" height="76">
         <span class="brand-wordmark"><strong>ALLACON</strong><em>TACTICAL</em><small>ДЛЯ СПРАВЖНІХ ПРОФЕСІОНАЛІВ</small></span>
       </a>
       <form class="header-search" role="search" action="./catalog.html" method="get">
@@ -695,6 +697,9 @@
 
   <main>
     <section class="hero hero-premium" id="home">
+      <img class="hero-photo" src="./assets/acc-hero-960-v1.webp"
+        srcset="./assets/acc-hero-960-v1.webp 960w, ./assets/acc-hero-1440-v1.webp 1440w, ./assets/acc-hero-1920-v1.webp 1920w"
+        sizes="(max-width: 600px) 480px, 100vw" width="960" height="1440" alt="" fetchpriority="high">
       <div class="hero-shade"></div>
       <div class="wrap hero-content">
         <div class="hero-kicker">ALLACONTACTICAL · PREMIUM OUTDOOR EQUIPMENT</div>
@@ -717,11 +722,11 @@
           <p>Обирайте потрібну категорію, переглядайте товари та читайте рекомендації з підбору екіпірування.</p>
         </div>
         <div class="grid category-grid">
-          <article class="card"><div class="cat-mark"><img src="./hunting-clothing.jpg" alt="Мисливський одяг для різних сезонів" loading="lazy"></div><div class="card-body"><h3>Мисливський одяг</h3><p>Куртки, штани, костюми та одяг для різних сезонів.</p><a class="link" href="./hunting-clothing.html">Відкрити категорію →</a></div></article>
-          <article class="card"><div class="cat-mark"><img src="./hunting-footwear.jpg" alt="Взуття та черевики для полювання" loading="lazy"></div><div class="card-body"><h3>Взуття для полювання</h3><p>Мисливські черевики та взуття для різних типів місцевості.</p><a class="link" href="./hunting-footwear.html">Відкрити категорію →</a></div></article>
-          <article class="card"><div class="cat-mark"><img src="./hunting-accessories.jpg" alt="Аксесуари для полювання" loading="lazy"></div><div class="card-body"><h3>Аксесуари для полювання</h3><p>Практичні доповнення до основного мисливського екіпірування.</p><a class="link" href="./hunting-accessories.html">Відкрити категорію →</a></div></article>
-          <article class="card"><div class="cat-mark"><img src="./tactical-gear.jpg" alt="Тактичний одяг та спорядження" loading="lazy"></div><div class="card-body"><h3>Тактичний одяг та спорядження</h3><p>Функціональні речі для активного руху та польових умов.</p><a class="link" href="./tactical-gear.html">Відкрити категорію →</a></div></article>
-          <article class="card"><div class="cat-mark"><img src="./fishing-gear.jpg" alt="Одяг та спорядження для риболовлі" loading="lazy"></div><div class="card-body"><h3>Одяг та спорядження для риболовлі</h3><p>Екіпірування для перебування біля води та мінливої погоди.</p><a class="link" href="./fishing-gear.html">Відкрити категорію →</a></div></article>
+          <article class="card"><div class="cat-mark"><img src="./assets/acc-hunting-clothing-360-v1.webp" srcset="./assets/acc-hunting-clothing-360-v1.webp 360w, ./assets/acc-hunting-clothing-720-v1.webp 720w" sizes="(max-width:560px) 92vw, (max-width:850px) 46vw, 350px" alt="Мисливський одяг для різних сезонів" loading="lazy"></div><div class="card-body"><h3>Мисливський одяг</h3><p>Куртки, штани, костюми та одяг для різних сезонів.</p><a class="link" href="./hunting-clothing.html">Відкрити категорію →</a></div></article>
+          <article class="card"><div class="cat-mark"><img src="./assets/acc-hunting-footwear-360-v1.webp" srcset="./assets/acc-hunting-footwear-360-v1.webp 360w, ./assets/acc-hunting-footwear-720-v1.webp 720w" sizes="(max-width:560px) 92vw, (max-width:850px) 46vw, 350px" alt="Взуття та черевики для полювання" loading="lazy"></div><div class="card-body"><h3>Взуття для полювання</h3><p>Мисливські черевики та взуття для різних типів місцевості.</p><a class="link" href="./hunting-footwear.html">Відкрити категорію →</a></div></article>
+          <article class="card"><div class="cat-mark"><img src="./assets/acc-hunting-accessories-360-v1.webp" srcset="./assets/acc-hunting-accessories-360-v1.webp 360w, ./assets/acc-hunting-accessories-720-v1.webp 720w" sizes="(max-width:560px) 92vw, (max-width:850px) 46vw, 350px" alt="Аксесуари для полювання" loading="lazy"></div><div class="card-body"><h3>Аксесуари для полювання</h3><p>Практичні доповнення до основного мисливського екіпірування.</p><a class="link" href="./hunting-accessories.html">Відкрити категорію →</a></div></article>
+          <article class="card"><div class="cat-mark"><img src="./assets/acc-tactical-gear-360-v1.webp" srcset="./assets/acc-tactical-gear-360-v1.webp 360w, ./assets/acc-tactical-gear-720-v1.webp 720w" sizes="(max-width:560px) 92vw, (max-width:850px) 46vw, 350px" alt="Тактичний одяг та спорядження" loading="lazy"></div><div class="card-body"><h3>Тактичний одяг та спорядження</h3><p>Функціональні речі для активного руху та польових умов.</p><a class="link" href="./tactical-gear.html">Відкрити категорію →</a></div></article>
+          <article class="card"><div class="cat-mark"><img src="./assets/acc-fishing-gear-360-v1.webp" srcset="./assets/acc-fishing-gear-360-v1.webp 360w, ./assets/acc-fishing-gear-720-v1.webp 720w" sizes="(max-width:560px) 92vw, (max-width:850px) 46vw, 350px" alt="Одяг та спорядження для риболовлі" loading="lazy"></div><div class="card-body"><h3>Одяг та спорядження для риболовлі</h3><p>Екіпірування для перебування біля води та мінливої погоди.</p><a class="link" href="./fishing-gear.html">Відкрити категорію →</a></div></article>
         </div>
       </div>
     </section>
@@ -735,7 +740,7 @@
         </div>
 
         <article class="card" style="max-width:760px;margin:0 auto 28px;text-align:center;">
-          <img src="./assets/hot-shot-kit.png..png" alt="Подарунок для мисливця: комплект HOT SHOT — шапка та рукавички, 2100 грн, вигода 200 грн" width="1248" height="1248" style="display:block;width:100%;height:auto;" decoding="async">
+          <img src="./assets/acc-hot-shot-480-v1.webp" srcset="./assets/acc-hot-shot-480-v1.webp 480w, ./assets/acc-hot-shot-768-v1.webp 768w, ./assets/acc-hot-shot-1248-v1.webp 1248w" sizes="(max-width:800px) 92vw, 760px" loading="lazy" alt="Подарунок для мисливця: комплект HOT SHOT — шапка та рукавички, 2100 грн, вигода 200 грн" width="1248" height="1248" style="display:block;width:100%;height:auto;" decoding="async">
           <div class="card-body">
             <h3>Мисливський комплект HOT SHOT — шапка та рукавички</h3>
             <p>Колір рукавичок на вибір. Окремо — 2 300 грн. Вигода — 200 грн.</p>
@@ -966,9 +971,14 @@
       });
 
       updateLanguageButtons(selectedLanguage());
+      if (selectedLanguage() !== "uk") {
+        var translation = document.createElement("script");
+        translation.src = "https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit";
+        translation.async = true;
+        document.head.appendChild(translation);
+      }
     }());
   </script>
-  <script src="https://translate.google.com/translate_a/element.js?cb=googleTranslateElementInit" async></script>
 
   <script>
     (function () {
@@ -1093,6 +1103,7 @@ var result=document.createDocumentFragment();copyChildren(parsed.body,result);re
         return article;
       }
 
+      function loadFeatured() {
       window.accFetchCatalog()
         .then(function (response) {
           if (!response.ok) throw new Error("Не вдалося завантажити каталог");
@@ -1127,6 +1138,16 @@ var result=document.createDocumentFragment();copyChildren(parsed.body,result);re
           grid.appendChild(error);
           count.textContent = "Вітрина тимчасово недоступна";
         });
+      }
+      if ("IntersectionObserver" in window) {
+        var reveal = new IntersectionObserver(function (entries) {
+          if (entries.some(function (entry) { return entry.isIntersecting; })) {
+            reveal.disconnect();
+            loadFeatured();
+          }
+        }, { rootMargin: "240px" });
+        reveal.observe(document.getElementById("products"));
+      } else loadFeatured();
     }());
  
     (function(){
