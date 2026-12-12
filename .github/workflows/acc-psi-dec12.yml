@@ -1,7 +1,7 @@
 name: ACC comparable cold PSI and Lighthouse measurements
 on:
   push:
-    tags: [acc-psi-before-dec12, acc-psi-after-dec12]
+    tags: [acc-psi-before-dec12, acc-psi-after-dec12-v2]
 permissions:
   contents: read
 jobs:
@@ -20,8 +20,9 @@ jobs:
           set -euo pipefail
           mkdir -p reports
           export CHROME_PATH="$(command -v google-chrome || command -v chromium)"
-          if [ "$GITHUB_REF_NAME" = acc-psi-after-dec12 ]; then
-            curl -fsS --max-time 20 https://allacontactical.com.ua/ | grep -Fq 'fetchpriority="high"'
+          if [ "$GITHUB_REF_NAME" = acc-psi-after-dec12-v2 ]; then
+            curl -fsS --max-time 20 https://allacontactical.com.ua/ -o reports/live-home.html
+            grep -Fq 'fetchpriority="high"' reports/live-home.html
             for path in / /assets/acc-hero-960-v1.webp /catalog.html /hunting-clothing.html; do
               printf 'ACC_HEADERS %s\n' "$path"
               curl -fsSI --max-time 15 "https://allacontactical.com.ua$path" | grep -Ei '^(HTTP|cache-control|content-type|strict-transport-security|content-security-policy|cross-origin-opener-policy|x-frame-options)'
