@@ -1,0 +1,34 @@
+name: ACC production acceptance for photo admin and sharing
+on:
+  push:
+    tags: [acc-photo-admin-live-dec12, acc-favorites-live-dec12]
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.repository == 'Allacontactical/acc-store'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify live photo management and catalog data without writes
+        if: github.ref_name == 'acc-photo-admin-live-dec12'
+        run: |
+          set -euo pipefail
+          base=https://allacontactical-bot.allacontactical.workers.dev
+          curl -fsS --max-time 20 "$base/admin.html" -o admin-live.html
+          grep -Fq 'id="catalogPhotoEditor"' admin-live.html
+          grep -Fq 'id="manualPhotoEditor"' admin-live.html
+          grep -Fq 'Зробити головним' admin-live.html
+          test "$(curl -sS --max-time 20 -X PUT -o /dev/null -w '%{http_code}' "$base/admin/catalog/photos")" = 403
+          curl -fsS --max-time 20 "$base/catalog/products" -o products-live.json
+          jq -e 'length == 276 and ([.[]|.image,.images[]?]|map(select(.!=null))|unique|length==1204)' products-live.json
+          if grep -qiF 'prom.ua' products-live.json; then exit 1; fi
+          echo 'Production gallery controls, authenticated-photo route and unchanged catalog coverage verified.'
+      - name: Verify live favorites and crawler metadata on desktop and mobile
+        if: github.ref_name == 'acc-favorites-live-dec12'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/acc-browser" --no-save --no-package-lock playwright-core@1.58.2
+          CHROME_TOOLS="$RUNNER_TEMP/acc-browser" CHROME_BINARY="$(command -v google-chrome || command -v chromium)" node ops/acc-favorites-live.cjs
