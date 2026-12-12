@@ -72,7 +72,29 @@
     button.type="button";button.textContent=label;button.addEventListener("click",action);
     return button;
   }
+  function showVariants(parent, product) {
+    const title = parent.querySelector("h2, h3");
+    if (!title) return;
+    const brand = String(product.brand || "").trim();
+    if (brand && !parent.querySelector(".product-brand")) {
+      const line = document.createElement("p");
+      line.className = "product-brand";
+      line.textContent = "Бренд: " + brand;
+      title.after(line);
+    }
+    if (product.availability_status !== "in_stock" || !Array.isArray(product.size_stock)) return;
+    const sizes = product.size_stock.filter(v => v && Number(v.quantity) > 0)
+      .map(v => String(v.size ?? "").trim()).filter(Boolean);
+    if (!sizes.length || parent.querySelector(".acc-sizes")) return;
+    const row = document.createElement("div");
+    row.className = "acc-sizes";
+    row.style.cssText = "margin:6px 0 10px;font-weight:700;line-height:1.5;overflow-wrap:anywhere";
+    row.textContent = (sizes.length === 1 ? "Розмір: " : "Розміри: ") + sizes.join(" · ");
+    (parent.querySelector(".product-brand") || title).after(row);
+  }
+
   function attach(parent, product) {
+    showVariants(parent, product);
     const id=String(product.id);
     if (!validId(id)) return;
     const url=productURL(id), tools=document.createElement("div");
