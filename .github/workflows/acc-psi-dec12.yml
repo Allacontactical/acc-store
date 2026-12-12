@@ -20,6 +20,13 @@ jobs:
           set -euo pipefail
           mkdir -p reports
           export CHROME_PATH="$(command -v google-chrome || command -v chromium)"
+          if [ "$GITHUB_REF_NAME" = acc-psi-after-dec12 ]; then
+            curl -fsS --max-time 20 https://allacontactical.com.ua/ | grep -Fq 'fetchpriority="high"'
+            for path in / /assets/acc-hero-960-v1.webp /catalog.html /hunting-clothing.html; do
+              printf 'ACC_HEADERS %s\n' "$path"
+              curl -fsSI --max-time 15 "https://allacontactical.com.ua$path" | grep -Ei '^(HTTP|cache-control|content-type|strict-transport-security|content-security-policy|cross-origin-opener-policy|x-frame-options)'
+            done
+          fi
           for i in 1 2 3; do
             curl --silent --show-error --max-time 100 -o "reports/psi-${i}.json" -w 'PSI_HTTP %{http_code}\n' --get https://www.googleapis.com/pagespeedonline/v5/runPagespeed \
               --data-urlencode 'url=https://allacontactical.com.ua/' --data-urlencode 'strategy=mobile' \
