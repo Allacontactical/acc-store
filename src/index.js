@@ -1,3 +1,4 @@
+import { productPage } from "./product-page.mjs";
 import { articleFor, catalogInsert, catalogUpdate, isCatalogImage, listCatalog, loadCatalog, readCatalogCard, withoutCatalogRevision } from "./catalog.mjs";
 import { parseSizeStock } from "../checkout-rules.mjs";
 import { createGuestOrder, adminGuestOrders, catalogSizeStock, remainingStock } from "./guest-orders.mjs";
@@ -885,6 +886,10 @@ export default {
           row?.revision === 3 && row.title === modified.title && row.hidden === 1 && !results[5].results?.length;
         return json({ok}, ok ? 200 : 503);
       } catch { return json({ok:false},503); }
+    }
+    if (["GET","HEAD"].includes(request.method) && url.pathname.startsWith("/product/")) {
+      try { return await productPage(request,env,url.pathname.slice("/product/".length)); }
+      catch { return new Response("Каталог тимчасово недоступний",{status:503}); }
     }
     if (url.pathname === "/catalog/products" && request.method === "GET") {
       try {

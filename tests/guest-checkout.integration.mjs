@@ -81,7 +81,7 @@ before(async () => {
       name: "acc-guest-integration",
       compatibilityDate: "2026-10-16",
       modulesRoot: root,
-      modules: ["src/index.js", "src/guest-orders.mjs", "src/catalog.mjs", "checkout-rules.mjs"].map(path => ({
+      modules: ["src/index.js", "src/guest-orders.mjs", "src/catalog.mjs", "src/product-page.mjs", "checkout-rules.mjs"].map(path => ({
         type: "ESModule", path: join(root, path)
       })),
       d1Databases: { DB: "acc-guest-in-memory" },
@@ -415,7 +415,7 @@ test("admin panel uses a recent owner session and a restrictive browser policy",
 test("rate limit rejects new orders and leaves confirmed retries readable", async () => {
   const simulation = new Miniflare(convertV4MiniflareOptions({ workers: [{
     name: "rate-limit", compatibilityDate: "2026-10-16", modulesRoot: root,
-    modules: ["src/index.js", "src/guest-orders.mjs", "src/catalog.mjs", "checkout-rules.mjs"].map(path => ({ type: "ESModule", path: join(root, path) })),
+    modules: ["src/index.js", "src/guest-orders.mjs", "src/catalog.mjs", "src/product-page.mjs", "checkout-rules.mjs"].map(path => ({ type: "ESModule", path: join(root, path) })),
     d1Databases: { DB: "acc-rate-limit-test" },
     bindings: { GUEST_ORDER_ENABLED: "true", GUEST_ORDER_CATALOG_URL: catalogURL },
     ratelimits: { GUEST_ORDER_RATE: { namespace_id: "1001", simple: { limit: 1, period: 60 } } },
@@ -685,4 +685,65 @@ test("the existing admin creates, publishes, edits and hides a sized product wit
   assert.ok(!(await (await api("/catalog/products")).json()).some(product=>String(product.id)===String(initial.id)));
   const cartResponse = await submit(payload({items:[{id:String(initial.id),size:"XL",quantity:1}],total_cents:22500}));
   assert.equal(cartResponse.status,409);
+});
+
+test("favorites survive ten product visits, reload and a manual-copy fallback on mobile", async t => {
+  const cover="https://allacontactical-bot.allacontactical.workers.dev/product-images/front.webp";
+  const products=Array.from({length:11},(_,i)=>({id:String(910+i),title:"Товар для перевірки "+i,
+    price:500+i,currency:"UAH",quantity:1,image:cover,images:[cover],description:"<p>Надійний комплект.</p>"}));
+  await db.batch(products.map(p=>catalogInsert(db,p)));
+  const page=await mobile(t,390,844);
+  await page.addInitScript(()=>{
+    Object.defineProperty(navigator,"share",{configurable:true,value:undefined});
+    Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:()=>Promise.reject(new Error("Denied"))}});
+  });
+  const catalog=origin+"/catalog.html";
+  const card=()=>page.locator("article.card").filter({hasText:/Товар для перевірки 0/});
+  await page.goto(catalog+"?product=910");
+  await card().getByRole("button",{name:/В обране/}).click();
+  assert.equal(await card().getByRole("button",{name:/В обраному/}).getAttribute("aria-pressed"),"true");
+  for(let i=1;i<=10;i++){
+    await page.goto(catalog+"?product="+(910+i));
+    await page.getByRole("heading",{name:"Товар для перевірки "+i,exact:true}).waitFor();
+  }
+  await page.locator('header a[href="./catalog.html?favorites=1"]').click();
+  await card().waitFor();
+  await page.reload();
+  await card().getByRole("button",{name:/В обраному/}).waitFor();
+  await card().getByRole("button",{name:"Поділитися",exact:true}).click();
+  const copy=page.getByRole("dialog",{name:"Скопіюйте посилання"});
+  const url="https://allacontactical-bot.allacontactical.workers.dev/product/910";
+  assert.equal(await copy.locator("input").inputValue(),url);
+  await copy.getByRole("button",{name:"Закрити"}).click();
+  await card().getByRole("button",{name:"Копіювати посилання"}).click();
+  assert.equal(await copy.locator("input").inputValue(),url);
+  await copy.getByRole("button",{name:"Закрити"}).click();
+  const serverPage=await mf.dispatchFetch(url,{headers:{"User-Agent":"facebookexternalhit/1.1"}});
+  const markup=await serverPage.text();
+  assert.equal(serverPage.status,200);
+  assert.ok(markup.includes('property="og:image" content="'+cover+'"'));
+  assert.ok(markup.includes('rel="canonical" href="'+url+'"'));
+  assert.ok(markup.includes("catalog.html?product=910"));
+  await card().getByRole("button",{name:/В обраному/}).click();
+  await page.getByText("В обраному поки немає доступних товарів.").waitFor();
+  const hidden=await api("/admin/catalog/visibility",{method:"PUT",token:adminToken,data:{id:"910",hidden:true}});
+  assert.equal(hidden.status,200);
+  assert.equal((await mf.dispatchFetch(url)).status,404);
+  await page.goto(catalog+"?product=910");
+  await page.getByText("Цей товар недоступний.").waitFor();
+});
+
+test("desktop product deep link preserves the cart and share falls back to Clipboard", async t => {
+  const page=await mobile(t,1366,900);
+  await page.addInitScript(()=>{
+    Object.defineProperty(navigator,"share",{configurable:true,value:undefined});
+    Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async value=>{window.copiedProduct=value;}}});
+  });
+  await page.goto(origin+"/catalog.html?product=2901739399");
+  const product=page.locator("article.card").filter({hasText:"Тестова куртка"});
+  await product.getByRole("button",{name:"Поділитися"}).click();
+  assert.equal(await page.evaluate(()=>window.copiedProduct),"https://allacontactical-bot.allacontactical.workers.dev/product/2901739399");
+  await product.locator("[data-acc-add]").click();
+  await text(page,"[data-acc-count]",/^1$/);
+  await noOverflow(page);
 });

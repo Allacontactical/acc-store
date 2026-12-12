@@ -83,6 +83,7 @@ header{background:#20251d;border-bottom:1px solid #394033}.nav{min-height:72px;d
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
   <link rel="stylesheet" href="./checkout.css">
   <script src="./catalog-data.js"></script>
+  <script src="./product-actions.js"></script>
   <script type="module" src="./checkout.mjs"></script>
   <link rel="stylesheet" href="./product-description.css">
   <script src="./product-description.js"></script>
@@ -128,7 +129,8 @@ buttons.forEach(function(b){b.addEventListener("click",function(){var lang=b.get
 <script>
 (function(){
 var all=[],grid=document.getElementById("products"),search=document.getElementById("search"),category=document.getElementById("category"),sort=document.getElementById("sort"),count=document.getElementById("count"),expectedOnly=document.getElementById("expectedOnly"),showExpected=false;
-var initialQuery=new URLSearchParams(window.location.search).get("q");if(initialQuery)search.value=initialQuery;
+var params=new URLSearchParams(window.location.search), directProduct=params.get("product"), favoriteOnly=params.get("favorites")==="1";
+var initialQuery=params.get("q");if(initialQuery)search.value=initialQuery;
 function lang(){var m=document.cookie.match(/googtrans=([^;]+)/);if(!m)return "uk";var p=m[1].split("/");return p[p.length-1]||"uk";}
 function desc(p){return lang()==="ru"&&p.description_ru?p.description_ru:(p.description||p.description_ru||"");}
 function descriptionFragment(source){
@@ -150,13 +152,13 @@ function displayCategory(name){return name==="Мисливські худі, п�
 function price(p){var n=Number(p.price);return Number.isFinite(n)?n:Infinity;}
 function render(){
 var q=search.value.trim().toLocaleLowerCase(),cat=category.value;
-var list=all.filter(function(p){return(!showExpected||p.availability_status==="expected")&&(!cat||p.category===cat)&&(!q||[p.title,p.category,p.description,p.description_ru].join(" ").toLocaleLowerCase().includes(q));});
+var list=all.filter(function(p){return(!directProduct||String(p.id)===directProduct)&&(!favoriteOnly||window.ACCProductActions.has(p.id))&&(!showExpected||p.availability_status==="expected")&&(!cat||p.category===cat)&&(!q||[p.title,p.category,p.description,p.description_ru].join(" ").toLocaleLowerCase().includes(q));});
 if(sort.value==="price-asc")list.sort(function(a,b){return price(a)-price(b);});
 if(sort.value==="price-desc")list.sort(function(a,b){return price(b)-price(a);});
 if(sort.value==="title")list.sort(function(a,b){return(a.title||"").localeCompare(b.title||"","uk");});
 count.textContent="Знайдено товарів: "+list.length+" із "+all.length;
 grid.textContent="";
-if(!list.length){var e=document.createElement("p");e.className="empty";e.textContent="За вашим запитом товарів не знайдено. Спробуйте змінити пошук або категорію.";grid.appendChild(e);return;}
+if(!list.length){var e=document.createElement("p");e.className="empty";e.textContent=directProduct?"Цей товар недоступний.":favoriteOnly?"В обраному поки немає доступних товарів.":"За вашим запитом товарів не знайдено. Спробуйте змінити пошук або категорію.";grid.appendChild(e);return;}
 var frag=document.createDocumentFragment();
 list.forEach(function(p){
 var card=document.createElement("article");card.className="card";card.setAttribute("data-availability-status",p.availability_status||"");card.setAttribute("data-expected-arrival",p.expected_arrival||"");
@@ -171,10 +173,12 @@ var av=document.createElement("p");av.className="availability";av.textContent=p.
 var add=document.createElement("button");add.type="button";add.className="buy";add.textContent="До кошика";add.setAttribute("data-acc-add",String(p.id));body.appendChild(add);
 
 var contact=document.createElement("div");contact.className="contact-actions";var tg=document.createElement("a");tg.href="https://t.me/Allacontactical_bot";tg.target="_blank";tg.rel="noopener";tg.textContent="Консультація в Telegram";contact.appendChild(tg);var call=document.createElement("a");call.href="tel:+380667412693";call.textContent="Зателефонувати";contact.appendChild(call);body.appendChild(contact);
-card.appendChild(body);frag.appendChild(card);
+window.ACCProductActions.attach(body,p);card.appendChild(body);frag.appendChild(card);
 });grid.appendChild(frag);
 }
 
+if(favoriteOnly)document.addEventListener("acc:favorites",render);
+if(favoriteOnly||directProduct){const title=document.querySelector("main h1");if(title)title.textContent=favoriteOnly?"Обране":"Товар ACC";}
 search.addEventListener("input",render);category.addEventListener("change",render);sort.addEventListener("change",render);expectedOnly.addEventListener("click",function(){showExpected=!showExpected;expectedOnly.setAttribute("aria-pressed",showExpected?"true":"false");expectedOnly.textContent=showExpected?"Показать весь каталог":"Показать товары, которые ожидаются";render();});
 window.accFetchCatalog().then(function(r){if(!r.ok)throw new Error("catalog fetch failed");return r.json();}).then(function(data){all=Array.isArray(data)?data.filter(function(product){return product.hidden!==true;}):[];var cats=Array.from(new Set(all.map(function(p){return p.category;}).filter(Boolean))).sort(function(a,b){return a.localeCompare(b,"uk");});cats.forEach(function(name){var o=document.createElement("option");o.value=name;o.textContent=displayCategory(name);category.appendChild(o);});render();}).catch(function(){grid.textContent="";var e=document.createElement("p");e.className="empty";e.textContent="Не вдалося завантажити каталог. Оновіть сторінку трохи пізніше.";grid.appendChild(e);count.textContent="Каталог тимчасово недоступний";});
 })();
