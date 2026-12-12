@@ -1,0 +1,36 @@
+name: ACC comparable cold PSI and Lighthouse measurements
+on:
+  push:
+    tags: [acc-psi-before-dec12, acc-psi-after-dec12]
+permissions:
+  contents: read
+jobs:
+  measurement:
+    if: github.repository == 'Allacontactical/acc-store'
+    runs-on: ubuntu-latest
+    timeout-minutes: 23
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: npm install --prefix "$RUNNER_TEMP/metrics" --no-save --no-package-lock lighthouse@13.7.0
+      - name: Measure production three times with one fixed mobile profile
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p reports
+          export CHROME_PATH="$(command -v google-chrome || command -v chromium)"
+          for i in 1 2 3; do
+            curl --silent --show-error --max-time 100 -o "reports/psi-${i}.json" -w 'PSI_HTTP %{http_code}\n' --get https://www.googleapis.com/pagespeedonline/v5/runPagespeed \
+              --data-urlencode 'url=https://allacontactical.com.ua/' --data-urlencode 'strategy=mobile' \
+              --data-urlencode 'category=performance' --data-urlencode 'category=accessibility' --data-urlencode 'category=best-practices' --data-urlencode 'category=seo' || true
+            if jq -e '.lighthouseResult' "reports/psi-${i}.json" >/dev/null 2>&1; then node ops/acc-psi-summary.cjs "reports/psi-${i}.json"; fi
+            "$RUNNER_TEMP/metrics/node_modules/.bin/lighthouse" https://allacontactical.com.ua/ --quiet --chrome-flags="--headless --no-sandbox --disable-dev-shm-usage" \
+              --output=json --output-path="reports/lighthouse-${i}.json"
+            node ops/acc-psi-summary.cjs "reports/lighthouse-${i}.json"
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: acc-performance-reports
+          path: reports/
