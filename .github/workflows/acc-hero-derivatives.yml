@@ -1,0 +1,29 @@
+name: ACC responsive copies of the existing hero image
+on:
+  push:
+    tags: [acc-hero-original-dec12]
+permissions:
+  contents: read
+jobs:
+  derive:
+    if: github.repository == 'Allacontactical/acc-store'
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - run: python3 -m pip install --disable-pip-version-check Pillow==12.2.0
+      - run: |
+          curl -fsS --max-time 30 'https://images.pexels.com/photos/10802041/pexels-photo-10802041.jpeg?cs=srgb&dl=pexels-bailey-cloud-160660369-10802041.jpg&fm=jpg' -o hero.jpg
+          python3 - <<'PY'
+          import io,base64,hashlib
+          from PIL import Image,ImageOps
+          original=ImageOps.exif_transpose(Image.open('hero.jpg')).convert('RGB')
+          print('HERO_DIMENSIONS',original.size)
+          for width in [960,1440,1920]:
+              sized=original.resize((width,round(width*original.height/original.width)),Image.Resampling.LANCZOS)
+              out=io.BytesIO()
+              sized.save(out,'WEBP',quality=88,method=6)
+              data=out.getvalue()
+              text=base64.b64encode(data).decode()
+              print('HERO_SHA',width,hashlib.sha256(data).hexdigest(),len(data))
+              for i in range(0,len(text),4000):print('HERO_B64',width,text[i:i+4000])
+          PY
