@@ -505,7 +505,25 @@ async function handleAdmin(request, env, url) {
     if (!item) return json({ error: "Item not found" }, 404);
     if (item.review_status !== "approved") return json({ error: "Сначала одобрите товар" }, 409);
     if (item.publish_status === "queued") return json({ error: "Публикация этой позиции уже выполняется" }, 409);
-    const publicId = item.public_product_id || item.product_id || String(9000000000000000n + BigInt(item.id));
+    const allocate = !item.public_product_id && !item.product_id;
+    let publicId = item.public_product_id || item.product_id;
+    if (allocate) {
+      if (item.is_published) return json({error:"Не удалось подтвердить ID опубликованной карточки."},409);
+      // Legacy and hidden cards may have no corresponding import row.
+      try {
+        const { results } = await env.DB.prepare(
+          `SELECT id FROM catalog_products
+           UNION SELECT public_product_id AS id FROM import_items WHERE public_product_id IS NOT NULL
+           UNION SELECT product_id AS id FROM import_items WHERE product_id IS NOT NULL`
+        ).all();
+        const reserved = new Set(results.map(row => String(row.id)));
+        let candidate = 9000000000000000n + BigInt(item.id);
+        while (reserved.has(String(candidate))) candidate++;
+        publicId = String(candidate);
+      } catch {
+        return json({error:"Не удалось проверить свободный ID товара."},502);
+      }
+    }
     const duplicate = await env.DB.prepare("SELECT id FROM import_items WHERE id <> ? AND COALESCE(NULLIF(public_product_id, ''), product_id) = ? LIMIT 1").bind(id, publicId).first();
     if (duplicate) return json({ error: "Этот ID уже закреплён за позицией №" + duplicate.id }, 409);
     const product = buildPublishedProduct({ ...item, public_product_id: publicId });
@@ -516,6 +534,8 @@ async function handleAdmin(request, env, url) {
     }
     try {
       const row = await readCatalogCard(env.DB, String(publicId));
+      // A concurrent insert must never turn a new publication into an update.
+      if (allocate && row) return json({error:"ID уже занят. Повторите публикацию."},409);
       if (row?.product.size_stock?.length && product.size_stock &&
           row.product.size_stock.some(previous => !product.size_stock.some(variant => variant.size === previous.size))) {
         return json({error:"Для снятия существующего размера установите остаток 0."},409);
@@ -529,13 +549,14 @@ async function handleAdmin(request, env, url) {
         `UPDATE import_items SET public_product_id = ?, is_published = 1,
                   publish_status = 'published', publish_commit_sha = NULL
          WHERE id = ? AND review_status = 'approved' AND publish_status <> 'queued'
+           AND public_product_id IS ? AND product_id IS ? AND is_published = ?
            AND title IS ? AND price IS ? AND currency IS ? AND quantity IS ?
            AND raw_availability IS ? AND image_urls_json IS ? AND raw_json IS ?
            AND NOT EXISTS (
              SELECT 1 FROM import_items WHERE id <> ? AND COALESCE(NULLIF(public_product_id, ''), product_id) = ?
            )
            AND COALESCE((SELECT revision FROM catalog_products WHERE id = ?), 0) = ?`
-      ).bind(publicId,id,item.title,item.price,item.currency,item.quantity,item.raw_availability,
+      ).bind(publicId,id,item.public_product_id,item.product_id,item.is_published,item.title,item.price,item.currency,item.quantity,item.raw_availability,
         item.image_urls_json,item.raw_json,id,publicId,String(publicId),revision);
       // changes() reads the prior UPDATE inside the same D1 batch/connection.
       const save = row
