@@ -1,7 +1,8 @@
-"""Run on a fresh, disposable Pages build: python _tools/product_pages.py _site public.json"""
+"""Run in a disposable checkout: python _tools/product_pages.py _site public.json"""
 import json
 import re
 import sys
+import shutil
 from collections import defaultdict
 from decimal import Decimal
 from html import escape, unescape
@@ -44,6 +45,8 @@ def render(p, sku, category):
         offer['availability'] = 'https://schema.org/PreOrder'
         label = 'Під замовлення'
     description = plain(p.get('description')) or name
+    if len(description) > 600:
+        description = description[:600].rsplit(' ', 1)[0] + '…'
     meta = f'{name} · {price} грн · ACC {sku}. {description[:110]}'
     product = {'@context': 'https://schema.org', '@type': 'Product', 'name': name,
                'sku': sku, 'image': [photo], 'description': description,
@@ -59,6 +62,8 @@ def render(p, sku, category):
 <meta property="og:image" content="{escape(photo)}">
 <meta property="og:title" content="{title}">
 <script type="application/ld+json">{data}</script>
+<script async src="https://www.googletagmanager.com/gtag/js?id=G-S6BSTRD117"></script>
+<script defer src="/product-page.js"></script>
 <style>
 body{{background:#171b16;color:#f4f2eb;font:1rem/1.55 system-ui;margin:auto;max-width:68rem;padding:1.4rem}}
 main{{display:grid;gap:2rem;margin-top:2rem;overflow-wrap:anywhere}}
@@ -75,14 +80,36 @@ h1{{font-size:clamp(1.45rem,3vw,2rem);line-height:1.2}}
     return url, page, f'<li><a href="/products/{sku}/">{title} · {price} грн</a></li>'
 
 
+START = '<!-- ACC products start -->'
+END = '<!-- ACC products end -->'
+
+
+def clean(path):
+    source = path.read_text(encoding='utf8')
+    if START not in source and END not in source:
+        return source
+    if source.count(START) != 1 or source.count(END) != 1 or source.index(START) > source.index(END):
+        raise ValueError(path)
+    return source.split(START)[0] + source.split(END)[1]
+
+
 def build(root, rows):
     # Only the public /catalog/products feed. Never use the private import queue.
-    if not isinstance(rows, list) or not rows or (root / 'products').exists():
+    if not isinstance(rows, list) or not rows:
         raise ValueError('Expected nonempty public feed and fresh build directory')
+    target = root / 'products'
+    if target.is_symlink():
+        raise ValueError('Unexpected products symlink')
+    if target.exists():
+        for item in target.iterdir():
+            file = item / 'index.html'
+            if (not item.name.isdecimal() or item.is_symlink() or file.is_symlink()
+                    or list(item.iterdir()) != [file] or not file.read_text(encoding='utf8').endswith('<!-- ACC generated -->')):
+                raise ValueError(f'Unmanaged entry {item}')
     pages = {}
     links = defaultdict(list)
     urls = []
-    for p in rows:
+    for p in sorted(rows, key=lambda row: str(row['id'])):
         sku = str(p['id'])
         if not re.fullmatch('[0-9]+', sku) or sku in pages or p.get('hidden') or p.get('visible') is False:
             raise ValueError(f'Invalid, hidden or repeated ID {sku}')
@@ -94,23 +121,26 @@ def build(root, rows):
         links[category].append(link)
         urls.append(f'<url><loc>{url}</loc></url>')
     files = {}
-    for key, items in links.items():
+    for key in set(CATEGORIES.values()):
+        items = links[key]
         path = root / f'{key}.html'
-        source = path.read_text(encoding='utf8')
+        source = clean(path)
         if source.count('</main>') != 1:
             raise ValueError(path)
-        section = '<section class="wrap"><h2>Товари категорії</h2><ul>' + '\n'.join(items) + '</ul></section>'
-        files[path] = source.replace('</main>', section + '</main>')
+        section = '<details class="wrap" style="margin-bottom:2rem;overflow-wrap:anywhere"><summary style="cursor:pointer">Усі товари категорії (' + str(len(items)) + ')</summary><ul>' + '\n'.join(items) + '</ul></details>'
+        files[path] = source.replace('</main>', (START + section + END if items else '') + '</main>')
     sitemap = root / 'sitemap.xml'
-    source = sitemap.read_text(encoding='utf8')
+    source = clean(sitemap)
     if source.count('</urlset>') != 1 or '/products/' in source:
         raise ValueError('Expected clean base sitemap')
-    files[sitemap] = source.replace('</urlset>', '\n'.join(urls) + '\n</urlset>')
+    files[sitemap] = source.replace('</urlset>', START + '\n'.join(urls) + END + '</urlset>')
     ET.fromstring(files[sitemap])
+    if target.exists():
+        shutil.rmtree(target)
     for sku, page in pages.items():
         folder = root / 'products' / sku
         folder.mkdir(parents=True)
-        (folder / 'index.html').write_text(page, encoding='utf8')
+        (folder / 'index.html').write_text(page + '<!-- ACC generated -->', encoding='utf8')
     for path, content in files.items():
         path.write_text(content, encoding='utf8')
 
