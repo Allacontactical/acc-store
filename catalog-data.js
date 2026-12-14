@@ -19,14 +19,18 @@
     const rows = await response.clone().json();
     const item = Array.isArray(rows) && rows.find(p => String(p.id) === "2972716649");
     if (!item || !/presleys/i.test(item.title)) return response;
+    if (Number(item.price) === 3200 && item.images?.length && Array.isArray(item.images)) {
+      const banner = new URL('/assets/presleys-xxl.webp', location.origin).href;
+      item.images = [banner, ...item.images.filter(url => url !== banner)];
+      item.image = banner;
+    }
     if (item.description === "Худі Presleys — повсякденний одяг для прихильників мисливського стилю, виїздів на природу та міського використання. Його можна поєднувати з джинсами або польовими штанами залежно від сезону й особистих уподобань.\n\nПеред замовленням перевірте доступний розмір, склад тканини, посадку та особливості дизайну за фотографіями й характеристиками картки.\n\nЦікавить Presleys Hoodie? Напишіть нам, щоб уточнити наявність.\n\n\nЗамовлення та консультація:\nTelegram: https://t.me/Allacontactical_bot\nТелефони: 066 741 26 93, 096 742 15 64\nEmail: Allacontactical@gmail.com") {
       if (item.title === "ПРОДАЖ PRESLEYS HOODIE | УНІВЕРСАЛЬНИЙ КОМФОРТ ДЛЯ ПОЛЮВАННЯ ТА МІСТА") item.title = copy.title;
       item.description = copy.description;
       if (item.description_ru === "Худи Presleys — повседневная одежда для поклонников охотничьего стиля, выездов на природу и городского использования. Его можно сочетать с джинсами или полевыми брюками в зависимости от сезона и личных предпочтений.\n\nПеред заказом проверьте доступный размер, состав ткани, посадку и особенности дизайна по фотографиям и характеристикам карточки.\n\nИнтересует Presleys Hoodie? Напишите нам, чтобы уточнить наличие.\n\n\nЗаказ и консультация:\nTelegram: https://t.me/Allacontactical_bot\nТелефоны: 066 741 26 93, 096 742 15 64\nEmail: Allacontactical@gmail.com") item.description_ru = copy.description_ru;
       if (!item.availability_status && item.quantity == null && item.availability === "Уточнюйте актуальну наявність")
         item.availability = "В наявності · XXL (2XL)";
-      return new Response(JSON.stringify(rows), {headers: {"Content-Type":"application/json"}});
     }
-    return response;
+    return new Response(JSON.stringify(rows), {headers: {"Content-Type":"application/json"}});
   };
 })();
