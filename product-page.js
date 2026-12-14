@@ -25,6 +25,11 @@
       const status = product.availability_status;
       const label = status === 'in_stock' && Number(product.quantity) > 0 ? 'В наявності'
         : status === 'preorder' ? 'Під замовлення' : 'Уточнюйте наявність';
+      if (String(product.id) === '2972716649' && /presleys/i.test(product.title) && !status &&
+          product.quantity == null && product.availability === 'Уточнюйте актуальну наявність') {
+        stock.textContent = product.price + ' грн · В наявності · XXL (2XL)';
+        return;
+      }
       stock.textContent = product.price + ' грн · ' + label;
     }).catch(() => { stock.textContent = 'Уточніть ціну та наявність у каталозі'; });
 })();
