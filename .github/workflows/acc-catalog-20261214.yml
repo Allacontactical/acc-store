@@ -17,13 +17,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 3
+          fetch-depth: 4
           persist-credentials: false
       - name: Validate base and prepare guarded statements
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = "6cba926b812c204c2689e52473cf54fa7e62816c"
+          test "$(git rev-parse HEAD^)" = "914111aba1be99ebaa430b41c79c4a6ab1626efd"
           git show 4621e65df2f0baa63c14ab47c9c437b48d36ef7b:products.json > "$RUNNER_TEMP/before.json"
           node -e 'const {d1_databases:[db]}=JSON.parse(require("node:fs").readFileSync("wrangler.jsonc")); if(db.database_name!=="acc-catalog-db"||db.database_id!=="506eb009-1462-4ff6-a781-1404e9aecf59")process.exit(1)'
           curl -fsS --retry 2 --max-time 30 https://allacontactical-bot.allacontactical.workers.dev/catalog/products -o "$RUNNER_TEMP/feed.json"
