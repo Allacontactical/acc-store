@@ -80,7 +80,10 @@ def prepare(old, new, live):
 
 if __name__ == '__main__':
     base, result, public, dest = sys.argv[1:]
-    sql = prepare(index(base), index(result), index(public))
+    original = index(base)
+    # Confirmed on the live storefront after the sale ended.
+    original['3024616283'].update(price=480, title='ТАКТИЧНІ РУКАВИЧКИ MC MULTICAM')
+    sql = prepare(original, index(result), index(public))
     if dest == 'verify':
         if sql:
             raise SystemExit('Catalog verification failed')
