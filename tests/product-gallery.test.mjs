@@ -55,6 +55,15 @@ test("renders every photo from images[], not only the first", () => {
   assert.equal(imgs[0].src, "https://x/a.webp");
 });
 
+test("preserves all thirteen positions in a gallery with 11 product and 2 marketing photos", () => {
+  const wrap = doc.createElement("div");
+  const photos = Array.from({ length: 13 }, (_, index) => `https://example.test/photo-${index + 1}.webp`);
+  G.renderInto(wrap, { ...product, image: photos[0], images: photos });
+  const [cover, ...thumbs] = walk(wrap, "img");
+  assert.equal(cover.src, photos[0]);
+  assert.deepEqual(thumbs.map(image => image.src), photos);
+});
+
 test("every photo gets a unique ALT and TITLE with brand + product + number", () => {
   const wrap = doc.createElement("div");
   G.renderInto(wrap, product);
