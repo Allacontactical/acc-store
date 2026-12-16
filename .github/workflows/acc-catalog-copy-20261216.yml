@@ -1,0 +1,44 @@
+name: Publish seven approved ACC descriptions
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/acc-catalog-copy-20261216.yml']
+permissions:
+  contents: read
+concurrency:
+  group: allacontactical-production-worker
+  cancel-in-progress: false
+jobs:
+  apply:
+    if: github.repository == 'Allacontactical/acc-store' && github.ref == 'refs/heads/main'
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 4
+          persist-credentials: false
+      - name: Validate release source and public catalog
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "b7ee3b6b6134d60a7e9c58108fc263df7248cd54"
+          git show HEAD^:products.json > "$RUNNER_TEMP/before.json"
+          node -e 'const {d1_databases:[db]}=JSON.parse(require("node:fs").readFileSync("wrangler.jsonc")); if(db.database_name!=="acc-catalog-db"||db.database_id!=="506eb009-1462-4ff6-a781-1404e9aecf59")process.exit(1)'
+          curl -fsS --retry 2 --max-time 30 https://allacontactical-bot.allacontactical.workers.dev/catalog/products -o "$RUNNER_TEMP/feed.json"
+          python3 scripts/publish-reviewed-descriptions-20261216.py "$RUNNER_TEMP/before.json" products.json "$RUNNER_TEMP/feed.json" "$RUNNER_TEMP/copy.sql"
+      - name: Write seven approved descriptions in one guarded statement
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          if test -s "$RUNNER_TEMP/copy.sql"; then
+            npx --yes wrangler@4.160.0 d1 execute acc-catalog-db --remote --config wrangler.jsonc --yes --file "$RUNNER_TEMP/copy.sql"
+          fi
+      - name: Verify the new copy in the public catalog
+        run: |
+          set -euo pipefail
+          curl -fsS --retry 2 --max-time 30 https://allacontactical-bot.allacontactical.workers.dev/catalog/products -o "$RUNNER_TEMP/after.json"
+          python3 scripts/publish-reviewed-descriptions-20261216.py "$RUNNER_TEMP/before.json" products.json "$RUNNER_TEMP/after.json" verify
