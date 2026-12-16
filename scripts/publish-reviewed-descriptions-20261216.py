@@ -19,7 +19,8 @@ def index(path):
 
 def literal(text):
     assert isinstance(text, str)
-    return "CAST(X'" + text.encode("utf-8").hex() + "' AS TEXT)"
+    assert "\x00" not in text
+    return "'" + text.replace("'", "''") + "'"
 
 
 def prepare(before, after, public):
@@ -82,5 +83,7 @@ if __name__ == "__main__":
             raise SystemExit(f"Descriptions still pending: {pending}")
         print("Verified seven approved descriptions in the public catalog")
     else:
-        Path(target).write_text(statement(targets) if pending else "", encoding="utf-8")
+        sql = statement(targets) if pending else ""
+        assert len(sql.encode("utf-8")) <= 95_000, "D1 statement size limit"
+        Path(target).write_text(sql, encoding="utf-8")
         print(f"Reviewed descriptions pending: {pending}")

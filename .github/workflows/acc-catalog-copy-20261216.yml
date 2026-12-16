@@ -23,8 +23,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = "b7ee3b6b6134d60a7e9c58108fc263df7248cd54"
-          git show HEAD^:products.json > "$RUNNER_TEMP/before.json"
+          test "$(git rev-parse HEAD^)" = "d56fe86ff290aeb61f0ea83de4d7f9f3c3d0c3e4"
+          git show b7ee3b6b6134d60a7e9c58108fc263df7248cd54:products.json > "$RUNNER_TEMP/before.json"
           node -e 'const {d1_databases:[db]}=JSON.parse(require("node:fs").readFileSync("wrangler.jsonc")); if(db.database_name!=="acc-catalog-db"||db.database_id!=="506eb009-1462-4ff6-a781-1404e9aecf59")process.exit(1)'
           curl -fsS --retry 2 --max-time 30 https://allacontactical-bot.allacontactical.workers.dev/catalog/products -o "$RUNNER_TEMP/feed.json"
           python3 scripts/publish-reviewed-descriptions-20261216.py "$RUNNER_TEMP/before.json" products.json "$RUNNER_TEMP/feed.json" "$RUNNER_TEMP/copy.sql"
