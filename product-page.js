@@ -10,7 +10,7 @@
   }
   link.href = url.href;
   // Catalog remains authoritative if stock or prices change between builds.
-  const stock = document.querySelector('section p');
+  const stock = link.previousElementSibling;
   fetch('https://allacontactical-bot.allacontactical.workers.dev/catalog/products', {cache:'no-store'})
     .then(r => { if (!r.ok) throw Error(); return r.json(); })
     .then(rows => {
