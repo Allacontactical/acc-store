@@ -416,7 +416,7 @@ test("admin panel uses a recent owner session and a restrictive browser policy",
 test("rate limit rejects new orders and leaves confirmed retries readable", async () => {
   const simulation = new Miniflare(convertV4MiniflareOptions({ workers: [{
     name: "rate-limit", compatibilityDate: "2026-10-16", modulesRoot: root,
-    modules: ["src/index.js", "src/guest-orders.mjs", "src/catalog.mjs", "src/product-page.mjs", "checkout-rules.mjs"].map(path => ({ type: "ESModule", path: join(root, path) })),
+    modules: ["src/index.js", "src/guest-orders.mjs", "src/catalog.mjs", "src/product-page.mjs", "src/marketing-videos.mjs", "checkout-rules.mjs"].map(path => ({ type: "ESModule", path: join(root, path) })),
     d1Databases: { DB: "acc-rate-limit-test" },
     bindings: { GUEST_ORDER_ENABLED: "true", GUEST_ORDER_CATALOG_URL: catalogURL },
     ratelimits: { GUEST_ORDER_RATE: { namespace_id: "1001", simple: { limit: 1, period: 60 } } },
