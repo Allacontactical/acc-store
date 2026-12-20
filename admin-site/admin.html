@@ -73,16 +73,16 @@ small{color:var(--muted)}@media(max-width:600px){main{width:96%;margin-top:14px}
  </div>
 </div>
 <section class="panel hidden" id="marketingVideoPanel" aria-labelledby="marketingVideoTitle">
- <h2 id="marketingVideoTitle">Рекламное видео для Metricool</h2>
- <p class="muted">Загрузите только окончательно утверждённое видео. Файл будет доступен любому, кто получит ссылку. Карточки товаров, заказы и публикации не меняются.</p>
+ <h2 id="marketingVideoTitle">Рекламные материалы для Metricool</h2>
+ <p class="muted">Загрузите только окончательно утверждённые баннеры и видео. Файл будет доступен любому, кто получит ссылку. Карточки товаров, заказы и публикации не меняются.</p>
  <form id="marketingVideoForm">
   <div class="row">
-   <label>MP4 до 16 МБ <input id="marketingVideoFile" type="file" accept="video/mp4,.mp4" required></label>
+   <label>MP4 до 16 МБ, PNG/JPEG/WebP до 8 МБ <input id="marketingVideoFile" type="file" accept="video/mp4,image/png,image/jpeg,image/webp,.mp4,.png,.jpg,.jpeg,.webp" required></label>
    <label>Плановая дата и время публикации <input id="marketingVideoPublishAt" type="datetime-local" required></label>
   </div>
   <p class="muted">Время устройства: <span id="marketingVideoTimezone"></span>. Дата не позднее 14 дней; ссылка доступна ещё 7 дней после неё.</p>
-  <label><input id="marketingVideoApproved" type="checkbox" required> Видео проверено, утверждаю публичную ссылку и эту дату публикации.</label>
-  <div class="row"><button id="marketingVideoUpload" type="submit">Загрузить и получить ссылку</button><button id="marketingVideoCleanup" type="button" class="secondary">Удалить только просроченные ролики</button></div>
+  <label><input id="marketingVideoApproved" type="checkbox" required> Материал проверен, утверждаю публичную ссылку и эту дату публикации.</label>
+  <div class="row"><button id="marketingVideoUpload" type="submit">Загрузить и получить ссылку</button><button id="marketingVideoCleanup" type="button" class="secondary">Удалить только просроченные материалы</button></div>
  </form>
  <p id="marketingVideoStatus" class="muted" role="status" aria-live="polite"></p>
  <div id="marketingVideoResult" class="hidden">
@@ -189,7 +189,7 @@ async function loadMarketingVideoStatus(){
  $("marketingVideoResult").classList.add("hidden");
  $("marketingVideoURL").value="";
  try {
-  const result=await api("/admin/marketing-videos/status");
+  const result=await api("/admin/marketing-media/status");
   if(result.enabled!==true)return;
   $("marketingVideoTimezone").textContent=Intl.DateTimeFormat().resolvedOptions().timeZone||"местное время";
   $("marketingVideoPanel").classList.remove("hidden");
@@ -198,10 +198,13 @@ async function loadMarketingVideoStatus(){
 $("marketingVideoForm").onsubmit=async event=>{
  event.preventDefault();
  const file=$("marketingVideoFile").files[0], date=new Date($("marketingVideoPublishAt").value);
- if(!file||!file.name.toLowerCase().endsWith(".mp4")||file.size<32||file.size>16*1024*1024||
+ const ext=file?.name.toLowerCase().split(".").pop();
+ const mime=({mp4:"video/mp4",png:"image/png",jpg:"image/jpeg",jpeg:"image/jpeg",webp:"image/webp"})[ext];
+ const maxBytes=mime==="video/mp4"?16*1024*1024:8*1024*1024;
+ if(!file||!mime||file.size<32||file.size>maxBytes||
     !$("marketingVideoApproved").checked||!Number.isFinite(date.getTime())||
     date.getTime()<=Date.now()||date.getTime()>Date.now()+14*86400000){
-   msg("marketingVideoStatus","Выберите утверждённый MP4 до 16 МБ и дату в пределах ближайших 14 дней.");return;
+   msg("marketingVideoStatus","Выберите утверждённый MP4 до 16 МБ или PNG/JPEG/WebP до 8 МБ и дату в пределах ближайших 14 дней.");return;
  }
  $("marketingVideoUpload").disabled=true;
  $("marketingVideoCleanup").disabled=true;
@@ -210,17 +213,17 @@ $("marketingVideoForm").onsubmit=async event=>{
  try{
   msg("marketingVideoStatus","Проверка и загрузка…");
   const digest=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",await file.arrayBuffer())),b=>b.toString(16).padStart(2,"0")).join("");
-  const approval=await api("/admin/marketing-videos/approve",{method:"POST",headers:{"Content-Type":"application/json"},
-   body:JSON.stringify({approved:true,sha256:digest,size:file.size,publish_at:date.toISOString()})});
-  if(!approval.grant||approval.upload_path!=="/internal/marketing-videos/upload")throw Error("Не получено разрешение на загрузку.");
-  const response=await fetch(API+approval.upload_path,{method:"POST",headers:{"Authorization":"Bearer "+approval.grant,"Content-Type":"video/mp4"},body:file,cache:"no-store"});
+  const approval=await api("/admin/marketing-media/approve",{method:"POST",headers:{"Content-Type":"application/json"},
+   body:JSON.stringify({approved:true,sha256:digest,size:file.size,mime,publish_at:date.toISOString()})});
+  if(!approval.grant||approval.upload_path!=="/internal/marketing-media/upload")throw Error("Не получено разрешение на загрузку.");
+  const response=await fetch(API+approval.upload_path,{method:"POST",headers:{"Authorization":"Bearer "+approval.grant,"Content-Type":mime},body:file,cache:"no-store"});
   const result=await response.json();
   if(!response.ok)throw Error(result.error||("HTTP "+response.status));
-  if(!result.ok||!result.url||result.sha256!==digest||result.size!==file.size)throw Error("Ответ хранилища не подтверждён.");
+  if(!result.ok||!result.url||result.sha256!==digest||result.size!==file.size||result.mime!==mime)throw Error("Ответ хранилища не подтверждён.");
   const url=new URL(result.url);
-  if(url.protocol!=="https:"||url.origin!==API||!/^\/marketing-videos\/[a-f0-9]{32}\.mp4$/.test(url.pathname))throw Error("Неверная ссылка.");
+  if(url.protocol!=="https:"||url.origin!==API||!/^\/marketing-media\/[a-f0-9]{32}\.(mp4|png|jpg|webp)$/.test(url.pathname))throw Error("Неверная ссылка.");
   const head=await fetch(url.href,{method:"HEAD",cache:"no-store",credentials:"omit"});
-  if(!head.ok||head.headers.get("Content-Type")!=="video/mp4"||Number(head.headers.get("Content-Length"))!==file.size)throw Error("Видео загружено, но публичный HEAD не подтверждён. Запишите URL для проверки: "+url.href);
+  if(!head.ok||head.headers.get("Content-Type")!==mime||Number(head.headers.get("Content-Length"))!==file.size)throw Error("Материал загружен, но публичный HEAD не подтверждён. Запишите URL для проверки: "+url.href);
   $("marketingVideoURL").value=url.href;
   $("marketingVideoResult").classList.remove("hidden");
   $("marketingVideoApproved").checked=false;
@@ -237,8 +240,8 @@ $("marketingVideoCopy").onclick=async()=>{
 $("marketingVideoCleanup").onclick=async()=>{
  $("marketingVideoCleanup").disabled=true;$("marketingVideoUpload").disabled=true;
  try {
-  const result=await api("/admin/marketing-videos/cleanup",{method:"POST"});
-  msg("marketingVideoStatus","Удалено просроченных роликов: "+result.deleted+(result.more?". Повторите очистку.":"."));
+  const result=await api("/admin/marketing-media/cleanup",{method:"POST"});
+  msg("marketingVideoStatus","Удалено просроченных материалов: "+result.deleted+(result.more?". Повторите очистку.":"."));
  }catch(error){msg("marketingVideoStatus",error.message);}
  finally{$("marketingVideoCleanup").disabled=false;$("marketingVideoUpload").disabled=false;}
 };
@@ -837,3 +840,4 @@ $("refreshBatches").onclick=loadBatches;
 verify();
 })();
 </script></body></html>
+

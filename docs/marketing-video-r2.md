@@ -1,112 +1,156 @@
-# ACC: approved MP4 → R2 → Metricool
+# ACC: approved media → R2 → Metricool
 
 ## Scope and status
 
-This feature uses the existing private `acc-product-images` bucket via the Worker binding
-`PRODUCT_IMAGES`. Only keys under `marketing/reels/v1/` are written or cleaned.
-No changes to catalog JSON, product photos, D1, orders, production Pages, DNS, or
-Metricool publication are needed. Do NOT expose the entire R2 bucket publicly.
+Existing private `acc-product-images` bucket via the Worker binding
+`PRODUCT_IMAGES`. All new files and cleanup use the isolated prefix
+`marketing/media/v1/`. No change to catalog JSON, product photos, D1,
+orders, production Pages, DNS, or social publishing. Do NOT expose the
+entire R2 bucket publicly.
 
-The feature is **disabled by default**: the Worker must have the dedicated
-`ACC_MARKETING_VIDEO_GRANT_KEY` secret (at least 32 random characters). No secret
-value belongs in this public repository, logs, or chat. Do not reuse ACC_CONTENTS_TOKEN
-or give the assistant an admin session or R2 account credential.
+Supported formats: MP4 up to 16 MiB; PNG, JPEG, WebP up to 8 MiB.
+Still images have bounded dimensions/structure; videos have bounded MP4
+container checks. The Worker does not decode or transcode the media.
 
-## Before enabling (owner/release operator)
+The route is **disabled by default** until a dedicated signing secret is
+installed on the Worker. The optional unattended upload key only authorizes
+a marketing-media approval grant; it does not authorize administration,
+catalog, R2 credentials, deletion or other Worker endpoints. Never reuse
+an existing admin or ACC_CONTENTS token.
 
-1. Run `node --check src/index.js` and
-   `node --test test/marketing-videos.test.mjs`. Perform the standard Worker
-   dry-run and regression checks for existing admin/catalog/customer/checkout routes.
-   The tests use in-memory R2, not a deployed Worker.
-2. Verify current Cloudflare **account-wide** consumption, Standard storage,
-   available free headroom and existing lifecycle rules. The application allows
-   up to 20 videos of at most 16 MiB (about 320 MiB at a point in time);
-   the prefix inventory check is not atomic across simultaneous uploads and
-   is not an account billing cap. Upload sequentially. Leave at least 320 MiB
-   of measured storage headroom plus a safety margin. Don't enable if insufficient.
-3. In R2 dashboard → the existing bucket → Settings → Object lifecycle rules,
-   **add** a delete-after-30-days rule for the exact prefix
-   `marketing/reels/v1/`. Preserve all existing rules, check no broader expiry
-   rule overlaps this prefix earlier, and do not apply to product-photo keys.
-   This is a physical deletion backstop, not an upload deadline. A planned
-   publication date may be up to 14 days after approval, and the Worker serves
-   the media through seven additional days (≤21 days).
-4. Obtain owner approval, release through the repository's existing,
-   tested Worker release process. Only then install the separate signing
-   secret in Cloudflare's secure settings (e.g. securely generate 32 random
-   bytes in a password manager), as a Worker secret. Never paste it into chat.
-   Confirm that no existing environment values were lost in release.
-5. Use a private test environment or upload one **approved** promotional MP4
-   from the owner session; verify anonymous HEAD, full GET and Range GET,
-   then validate Metricool's media import without posting/publishing anything.
-   Verify the old photo path, catalog and checkout again. If tests fail, stop.
-   Do not remove/rotate the signing key or roll back the Worker route while
-   scheduled content depends on the URLs, unless an emergency takedown is intended.
+## One-time release and activation (owner/release operator)
 
-## Normal owner workflow
+1. Verify the PR's real GitHub CI, plus the existing Worker dry-run, admin,
+   photo, catalog and customer/checkout regressions. Do not deploy over
+   failures. Local tests use in-memory R2, not a live deployment.
+2. Open Cloudflare Dashboard → **R2 Object Storage → Overview** and confirm
+   current **account-wide** Standard usage/free headroom including
+   operations. Before activation, require at least 320 MiB of measured
+   storage headroom plus a safety margin. The application permits up to
+   20 files × 16 MiB at a point in time. The prefix check is not atomic
+   across concurrent uploads and is not an account billing cap; use one
+   sequential uploader. Review usage regularly.
+3. Open existing bucket **acc-product-images → Settings → Object lifecycle
+   rules**, add a **delete after 30 days** rule ONLY for
+   `marketing/media/v1/`. Preserve every existing rule and verify no
+   broader earlier rule overlaps the prefix. Do not apply this to product
+   photos. Publication may be scheduled up to 14 days ahead, and links
+   remain available another seven days (≤21 days).
+4. Release the reviewed PR by the established Worker process (no new
+   paid service). Confirm old production settings are preserved.
+5. Open **Workers & Pages → allacontactical-bot → Settings → Variables and
+   Secrets**, add a separate secret `ACC_MARKETING_VIDEO_GRANT_KEY` using
+   at least 32 random characters. Generate through a secure password
+   manager/operator credential mechanism, never paste it into chat, source,
+   public PR, command arguments, or logs. This key stays only in Worker.
+6. For autonomous upload, create a **distinct** 32-byte random lowercase
+   hexadecimal (64 characters) secret named `ACC_MARKETING_UPLOAD_KEY` on
+   the Worker and provision that same optional key to the trusted assistant
+   execution environment via its secure secret settings/credential manager.
+   Never give the assistant the signing key, admin session, broad Cloudflare
+   token or R2 credentials. Do not proceed if the secure execution credential
+   mechanism is absent. The optional key can be revoked separately without
+   interrupting existing public media URLs.
+7. Upload one approved promotional media file in a private/review
+   environment or controlled live route, verify anonymous HTTPS HEAD,
+   full GET/Range GET, then verify Metricool media acceptance as a draft
+   **without publication**. Re-check old product images, catalog, and
+   checkout. If any validation fails, stop. Do not rotate/remove the signing
+   key or roll back routing while scheduled posts need existing URLs.
 
-Open the existing ACC admin page, sign in via Telegram, use the new
-**Рекламное видео для Metricool** panel. Choose the final MP4, set publication date
-and time, confirm public access, click upload. The browser hashes the file,
-requests an approval grant and uploads using the restricted grant. It verifies
-an anonymous HEAD request and returns a public link of the form
-`https://allacontactical-bot.allacontactical.workers.dev/marketing-videos/<random-id>.mp4`.
-The grant never appears in the UI or local/session storage. The video URL is
-intentionally accessible to anyone who possesses it; use no private material.
-Send the public link and agreed schedule to the SMM assistant; only schedule
-after the link has been validated by Metricool. No post is sent by this feature.
+No credentials, lifecycle rules, billing settings, Worker deployment or
+actual media uploads have been modified by preparing this PR. The direct
+HTTPS development-shell GET to existing `/catalog/products` returned 200,
+but there is no Cloudflare credential in this session, no authenticated gh
+CLI, and no deployed media route or confirmed secure provision mechanism.
+Do not claim automated publishing or production upload before validating
+those prerequisites.
 
-The panel accepts a future time within 14 days. The file is available immediately
-and until seven days after planned publication. If a post is moved beyond
-that date, approve and upload again and update Metricool BEFORE the old URL
-expires. An admin cleanup button removes only expired marked video objects;
-the lifecycle rule is the backstop. No catalog files are deleted.
+## Normal unattended workflow after the one-time setup
 
-## Scoped API (for a future automated uploader)
+The SMM assistant generates a specific file and shows it for explicit
+owner approval with its planned publication time. Only after that approval,
+run from the repository root with the trusted scoped key in the secure
+execution environment:
 
-1. An authenticated owner calls `POST /admin/marketing-videos/approve`, JSON
-   containing approved=true, SHA-256 lowercase hex of exact bytes, integer size
-   in bytes, and publish_at ISO timestamp. Existing Telegram admin authorization
-   is required, not an ordinary customer session.
-2. The signed, short-lived upload grant is bound to hash, size, randomly
-   generated object ID and schedule. It expires after at most 30 minutes
-   and does not allow other files/keys. Securely provision ONLY this grant
-   into an approved uploader's `ACC_MARKETING_UPLOAD_GRANT` environment
-   (not command-line args, public logs or chat). Never provide a broad admin
-   bearer or the signing secret.
-3. The executable reference client:
-   `python3 _tools/upload_marketing_video.py APPROVED.mp4`.
-   It POSTs raw bytes over HTTPS, checks the returned SHA and size and
-   confirms unauthenticated HEAD and bounded Range GET before returning the URL.
-   No redirects are followed. Replaying the same approved bytes returns the
-   same immutable object and cannot overwrite another key.
-4. The current assistant connector has no Cloudflare credential store or
-   authenticated upload capability. Anonymous HTTPS from the development
-   shell to the existing /catalog/products endpoint returned HTTP 200.
-   Secure scoped-grant delivery and deployed upload behavior must still be
-   separately confirmed before calling the client from unattended sessions. No video bytes are committed to the public repository.
-   Until that is confirmed, the authenticated admin panel is the actual
-   supported transfer mechanism, and the assistant only handles the public URL.
+```sh
+python3 _tools/upload_marketing_video.py APPROVED.mp4 --approved \
+  --publish-at 2026-12-22T18:00:00+02:00
+```
 
-The Worker validates size, content type, SHA-256 and bounded MP4 container
-structure; it does not transcode or inspect codecs. Export a tested H.264/AAC MP4
-and verify with ffprobe / Metricool requirements separately.
+The same command accepts a final `*.png`, `*.jpg`, `*.jpeg` or `*.webp`.
+The client computes SHA-256 and byte length, attests approval and requests
+a **30-minute, exact-file** grant using the media-only key. It then POSTs
+raw bytes using that short grant, verifies returned MIME/hash/size and
+performs anonymous HEAD and bounded Range GET. It prints only the link,
+MIME, hash, size and expiry. Redirects are refused; no credential is logged
+or printed. Metricool receives that verified public URL, not a credential.
 
-## Costs (official documentation, 20 Dec 2026)
+The separate delegated key authorizes the trusted automation to attest
+explicit owner approval; the Worker cannot itself read or prove approval
+from a conversation. Never set `--approved` automatically for unreviewed
+content. This authorization cannot write arbitrary R2 keys, overwrite files,
+delete media/photos, or operate the storefront. It must remain secret and
+revocable. If secure provisioning is not possible, use the owner workflow.
+
+## Owner workflow and manual fallback
+
+Sign in via Telegram at the existing ACC admin page, use
+**Рекламные материалы для Metricool**, select the final file, set publication
+date/time (device timezone is explicit), confirm public access, and click
+upload. The browser hashes the media, requests an owner-approved grant,
+uploads raw bytes and verifies an anonymous HEAD response. It returns a
+public link of the form:
+
+`https://allacontactical-bot.allacontactical.workers.dev/marketing-media/<random-id>.<ext>`
+
+The short grant never appears in the UI or browser storage. Only use media
+intended for public release; anyone possessing the output link can fetch
+it. The link is available immediately and until seven days after the
+planned publication. If rescheduling beyond this date, approve/upload
+again and update Metricool before expiry. The admin cleanup button deletes
+only expired marked marketing objects; the prefix lifecycle rule provides
+a physical deletion backstop. Canonical product photo links remain intact.
+
+## API and scoped grants
+
+- Owner session: `POST /admin/marketing-media/approve`.
+- Trusted delegated automation: `POST /internal/marketing-media/approve`
+  with the dedicated optional upload key. This key cannot authorize admin
+  status or cleanup and cannot directly upload bytes.
+- Both require JSON `approved=true`, lowercase SHA-256, integer size,
+  exact MIME and ISO publication timestamp within 14 days.
+- The signed short grant allows only `POST /internal/marketing-media/upload`,
+  auth Bearer grant, matching Content-Type and exact bytes. It is bound to
+  the hash, size, MIME, random 128-bit object key and schedule. Reuse of the
+  same grant with exact bytes is idempotent; conditional write prevents
+  overwrites.
+- Public path supports GET/HEAD and single byte ranges; no index/cache,
+  no directory listing or arbitrary names. Expired/unapproved/foreign
+  requests return not found.
+- The reference client can alternatively accept a one-off owner-approved
+  grant through secure environment `ACC_MARKETING_UPLOAD_GRANT` instead of
+  the delegated key, for cases where the owner issues grants separately.
+
+## Tests and limits
+
+Run `node --test tests/marketing-media.test.mjs` (included by the existing
+`tests/*.test.mjs` regression command). An optional local real video fixture
+can be supplied via `ACC_TEST_MP4`; never commit production media to this
+public repository. CLI: `python3 -m py_compile _tools/upload_marketing_video.py`.
 
 - [R2 pricing](https://developers.cloudflare.com/r2/pricing/): Standard free
   allowance 10 GB-month, 1 million Class A, 10 million Class B requests/month;
   Internet egress free. These are shared account allowances, not a hard cap.
-  Storage above allowance is chargeable (price change announced for 2027).
+  Charges above the allowance apply (2027 Standard storage price change announced).
 - [Worker limits](https://developers.cloudflare.com/workers/platform/limits/):
-  our 16 MiB cap is below the Cloudflare Free-plan 100 MB request body
-  limit; no paid Worker feature or Stream product is required. Existing Worker
-  free request/CPU limits still apply.
+  16 MiB cap below the Cloudflare Free-plan 100 MB request body limit.
+  Existing Worker free request/CPU limits apply.
 - [R2 Worker API](https://developers.cloudflare.com/r2/api/workers/workers-api-reference/):
   explicit Standard storage, conditional put, range reads, prefix lists.
 - [Object lifecycle](https://developers.cloudflare.com/r2/buckets/object-lifecycles/):
   prefix deletion rules and delayed physical removal.
 
-These limits do not establish the current ACC bill or remaining capacity.
-The implementation is prepared for review; it is not a live release or
-successful Metricool import until verified by the release operator.
+These limits do not establish ACC's actual billing or remaining capacity.
+No paid Worker feature or Stream product is needed. Metricool's actual
+format/size acceptance is only confirmed by a draft import after release.

@@ -911,8 +911,9 @@ async function adminAsset(request, env, path) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    const marketing = await marketingVideoRoute(request, env, adminUser);
-    if (marketing) return marketing;
+    if (["/admin/marketing-media/","/internal/marketing-media/","/marketing-media/"].some(prefix=>url.pathname.startsWith(prefix))) {
+      return await marketingVideoRoute(request, env, adminUser) || new Response("Not found", {status:404});
+    }
     if (url.pathname === "/webhook" && request.method === "POST") return handleWebhook(request, env);
     if (url.pathname === "/orders" && request.method === "POST") return withCors(await handleCustomerOrder(request, env), request);
 
@@ -1193,3 +1194,4 @@ export default {
     return withCors(new Response("Not found", { status: 404 }), request);
   }
 };
+

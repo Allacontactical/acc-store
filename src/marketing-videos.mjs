@@ -1,21 +1,29 @@
-const PREFIX = "marketing/reels/v1/";
-const PUBLIC = "/marketing-videos/";
-const ADMIN = "/admin/marketing-videos/";
-const UPLOAD = "/internal/marketing-videos/upload";
+const PREFIX = "marketing/media/v1/";
+const PUBLIC = "/marketing-media/";
+const ADMIN = "/admin/marketing-media/";
+const UPLOAD = "/internal/marketing-media/upload";
+const AUTO_APPROVE = "/internal/marketing-media/approve";
 const ID = /^[a-f0-9]{32}$/;
 const SHA = /^[a-f0-9]{64}$/;
-const MARKER = "acc-approved-reel-v1";
+const MARKER = "acc-approved-media-v1";
 const DAY = 86400000;
 const GRANT_TTL = 30 * 60000;
 const MAX_SCHEDULE = 14 * DAY;
 const RETAIN_AFTER = 7 * DAY;
 const MAX_SIZE = 16 * 1024 * 1024;
 const MIN_SIZE = 32;
+const TYPES = Object.freeze({
+  "video/mp4": {ext:"mp4",max:MAX_SIZE},
+  "image/png": {ext:"png",max:8*1024*1024},
+  "image/jpeg": {ext:"jpg",max:8*1024*1024},
+  "image/webp": {ext:"webp",max:8*1024*1024}
+});
+const allowedType = value => typeof value==="string" && Object.hasOwn(TYPES,value);
 const MAX_OBJECTS = 20;
 const te = new TextEncoder();
 const td = new TextDecoder();
-const keyFor = id => PREFIX + id + ".mp4";
-const publicPath = id => PUBLIC + id + ".mp4";
+const keyFor = (id,mime) => PREFIX + id + "." + TYPES[mime].ext;
+const publicPath = (id,mime) => PUBLIC + id + "." + TYPES[mime].ext;
 const safeHeaders = {
   "Cache-Control": "no-store",
   "X-Content-Type-Options": "nosniff",
@@ -53,12 +61,24 @@ async function validateGrant(request, env) {
     if(!await crypto.subtle.verify("HMAC",await hmacKey(env),unb64url(signature),te.encode(payload))) return null;
     const grant=JSON.parse(td.decode(unb64url(payload)));
     if(grant.scope!==MARKER || !ID.test(grant.id) || !SHA.test(grant.digest) ||
-       !Number.isSafeInteger(grant.size) || grant.size<MIN_SIZE || grant.size>MAX_SIZE ||
+       !allowedType(grant.mime) || !Number.isSafeInteger(grant.size) || grant.size<MIN_SIZE || grant.size>TYPES[grant.mime].max ||
        !Number.isSafeInteger(grant.exp) || !Number.isSafeInteger(grant.publishAt) ||
        grant.exp<=Date.now() || grant.exp>grant.publishAt ||
        grant.retireAt!==grant.publishAt+RETAIN_AFTER) return null;
     return grant;
   } catch { return null; }
+}
+// The unattended uploader has no owner/admin/cleanup scope. It may only
+// attest approval for a specific media hash and receive a short-lived grant.
+async function automationUser(request,env) {
+  const key=env.ACC_MARKETING_UPLOAD_KEY;
+  const auth=request.headers.get("Authorization")||"";
+  if(typeof key!=="string" || !/^[a-f0-9]{64}$/.test(key) ||
+     !/^Bearer [a-f0-9]{64}$/.test(auth)) return false;
+  const a=new Uint8Array(await crypto.subtle.digest("SHA-256",te.encode(key)));
+  const b=new Uint8Array(await crypto.subtle.digest("SHA-256",te.encode(auth.slice(7))));
+  let diff=0; for(let i=0;i<a.length;i++) diff|=a[i]^b[i];
+  return diff===0;
 }
 async function readBounded(request, limit, exact) {
   const header=request.headers.get("Content-Length");
@@ -106,16 +126,90 @@ function validMp4(bytes) {
   }
   return pos===bytes.length && moov && mdat;
 }
+function dimensions(w,h) {
+  return w>0 && h>0 && w<=8192 && h<=8192 && w*h<=40000000;
+}
+function ascii(bytes,offset,length) {
+  return String.fromCharCode(...bytes.subarray(offset,offset+length));
+}
+function validPng(bytes) {
+  if(bytes.length<45 || hex(bytes.subarray(0,8))!=="89504e470d0a1a0a") return false;
+  const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  let pos=8, chunks=0, image=false;
+  while(pos+12<=bytes.length && chunks++<4096) {
+    const length=v.getUint32(pos), type=ascii(bytes,pos+4,4);
+    if(length>bytes.length-pos-12) return false;
+    if(pos===8 && (type!=="IHDR" || length!==13 ||
+      !dimensions(v.getUint32(pos+8),v.getUint32(pos+12)))) return false;
+    if(type==="IDAT" && length>0) image=true;
+    if(type==="IEND") return length===0 && pos+12===bytes.length && image;
+    pos+=12+length;
+  }
+  return false;
+}
+function validJpeg(bytes) {
+  if(bytes.length<MIN_SIZE || bytes[0]!==255 || bytes[1]!==216 ||
+     bytes.at(-2)!==255 || bytes.at(-1)!==217) return false;
+  const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  let pos=2, frame=false, segments=0;
+  while(pos<bytes.length-2 && segments++<1024) {
+    if(bytes[pos++]!==255) return false;
+    while(bytes[pos]===255) pos++;
+    const marker=bytes[pos++];
+    if(pos+2>bytes.length) return false;
+    const length=v.getUint16(pos);
+    if(length<2 || length>bytes.length-pos) return false;
+    if([0xc0,0xc1,0xc2,0xc3,0xc5,0xc6,0xc7,0xc9,0xca,0xcb,0xcd,0xce,0xcf].includes(marker)) {
+      if(length<8 || !dimensions(v.getUint16(pos+5),v.getUint16(pos+3))) return false;
+      frame=true;
+    }
+    if(marker===0xda) return frame && pos+length<bytes.length-2;
+    pos+=length;
+  }
+  return false;
+}
+function validWebp(bytes) {
+  if(bytes.length<MIN_SIZE || ascii(bytes,0,4)!=="RIFF" || ascii(bytes,8,4)!=="WEBP")return false;
+  const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  if(v.getUint32(4,true)+8!==bytes.length) return false;
+  let pos=12, images=0, chunks=0;
+  while(pos+8<=bytes.length && chunks++<4096) {
+    const type=ascii(bytes,pos,4), len=v.getUint32(pos+4,true), start=pos+8;
+    if(len>bytes.length-start) return false;
+    if(type==="ANIM"||type==="ANMF")return false;
+    if(type==="VP8X") {
+      if(len!==10 || (bytes[start]&2))return false; // no animation
+      const u24=o=>bytes[o]|bytes[o+1]<<8|bytes[o+2]<<16;
+      if(!dimensions(1+u24(start+4),1+u24(start+7)))return false;
+    } else if(type==="VP8 ") {
+      if(len<10 || hex(bytes.subarray(start+3,start+6))!=="9d012a" ||
+         !dimensions(v.getUint16(start+6,true)&0x3fff,v.getUint16(start+8,true)&0x3fff))return false;
+      images++;
+    } else if(type==="VP8L") {
+      if(len<5 || bytes[start]!==0x2f)return false;
+      const bits=v.getUint32(start+1,true);
+      if(!dimensions(1+(bits&0x3fff),1+((bits>>14)&0x3fff)))return false;
+      images++;
+    }
+    pos=start+len+(len%2);
+  }
+  return pos===bytes.length && images===1;
+}
+function validMedia(bytes,mime) {
+  return mime==="video/mp4"?validMp4(bytes):mime==="image/png"?validPng(bytes):
+    mime==="image/jpeg"?validJpeg(bytes):mime==="image/webp"?validWebp(bytes):false;
+}
 function approvedObject(object) {
   const m=object?.customMetadata;
   if(!m || m.kind!==MARKER || !SHA.test(m.sha256 || "") ||
     !/^\d+$/.test(m.retireAt || "") || !Number.isSafeInteger(Number(m.retireAt)) ||
     !/^\d+$/.test(m.publishAt || "") || Number(m.publishAt)+RETAIN_AFTER!==Number(m.retireAt) ||
-    object.httpMetadata?.contentType!=="video/mp4" || object.size<MIN_SIZE || object.size>MAX_SIZE) return false;
+    !allowedType(m.mime) || object.httpMetadata?.contentType!==m.mime || object.size<MIN_SIZE || object.size>TYPES[m.mime].max ||
+    !validKey(object.key) || !object.key.endsWith("."+TYPES[m.mime].ext)) return false;
   return true;
 }
 function validKey(key) {
-  return typeof key==="string" && key.startsWith(PREFIX) && /^[a-f0-9]{32}\.mp4$/.test(key.slice(PREFIX.length));
+  return typeof key==="string" && key.startsWith(PREFIX) && /^[a-f0-9]{32}\.(?:mp4|png|jpg|webp)$/.test(key.slice(PREFIX.length));
 }
 async function inventory(bucket) {
   return bucket.list({prefix:PREFIX, limit:MAX_OBJECTS+1, include:["customMetadata","httpMetadata"]});
@@ -126,35 +220,35 @@ async function approve(request, env) {
   catch { return error("Invalid approval",400); }
   const now=Date.now(), publishAt=Date.parse(input?.publish_at);
   if(input?.approved!==true || typeof input?.sha256!=="string" || !SHA.test(input.sha256) ||
-    !Number.isSafeInteger(input?.size) || input.size<MIN_SIZE || input.size>MAX_SIZE ||
+    !allowedType(input?.mime) || !Number.isSafeInteger(input?.size) || input.size<MIN_SIZE || input.size>TYPES[input.mime].max ||
     typeof input?.publish_at!=="string" || !Number.isSafeInteger(publishAt) ||
-    publishAt<=now || publishAt>now+MAX_SCHEDULE) return error("Confirm approved MP4, its SHA-256, size and a publication time within 14 days",400);
-  const grant={scope:MARKER,id:hex(crypto.getRandomValues(new Uint8Array(16))),digest:input.sha256,size:input.size,
+    publishAt<=now || publishAt>now+MAX_SCHEDULE) return error("Confirm approved media, MIME, SHA-256, size and a publication time within 14 days",400);
+  const grant={scope:MARKER,id:hex(crypto.getRandomValues(new Uint8Array(16))),digest:input.sha256,size:input.size,mime:input.mime,
     publishAt, retireAt:publishAt+RETAIN_AFTER,exp:Math.min(now+GRANT_TTL,publishAt)};
   return reply({grant:await signGrant(env,grant),upload_path:UPLOAD,expires_at:new Date(grant.exp).toISOString(),
     available_until:new Date(grant.retireAt).toISOString()},201);
 }
 function matches(object,grant) {
-  return approvedObject(object) && object.customMetadata.sha256===grant.digest && object.size===grant.size &&
+  return approvedObject(object) && object.customMetadata.sha256===grant.digest && object.size===grant.size && object.customMetadata.mime===grant.mime &&
     Number(object.customMetadata.publishAt)===grant.publishAt && Number(object.customMetadata.retireAt)===grant.retireAt;
 }
 function uploaded(request,grant,reused) {
-  const url=new URL(publicPath(grant.id),request.url);
+  const url=new URL(publicPath(grant.id,grant.mime),request.url);
   if(url.protocol!=="https:") return error("HTTPS required",400);
-  return reply({ok:true,url:url.href,sha256:grant.digest,size:grant.size,reused,
+  return reply({ok:true,url:url.href,sha256:grant.digest,size:grant.size,mime:grant.mime,reused,
     publish_at:new Date(grant.publishAt).toISOString(),available_until:new Date(grant.retireAt).toISOString()},reused?200:201);
 }
 async function upload(request,env) {
   const grant=await validateGrant(request,env);
   if(!grant) return error("Invalid or expired upload grant",403);
   if(new URL(request.url).protocol!=="https:") return error("HTTPS required",400);
-  if((request.headers.get("Content-Type")||"").trim().toLowerCase()!=="video/mp4") return error("Content-Type must be video/mp4",415);
+  if((request.headers.get("Content-Type")||"").trim().toLowerCase()!==grant.mime) return error("Content-Type does not match approved format",415);
   let bytes;
   try { bytes=await readBounded(request,grant.size,true); }
   catch { return error("Body size does not match approval",413); }
-  if(!validMp4(bytes)) return error("Invalid MP4 container",415);
-  if(hex(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)))!==grant.digest) return error("Video does not match approved SHA-256",403);
-  const bucket=env.PRODUCT_IMAGES, key=keyFor(grant.id), existing=await bucket.head(key);
+  if(!validMedia(bytes,grant.mime)) return error("Invalid media structure",415);
+  if(hex(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)))!==grant.digest) return error("Media does not match approved SHA-256",403);
+  const bucket=env.PRODUCT_IMAGES, key=keyFor(grant.id,grant.mime), existing=await bucket.head(key);
   if(existing) return matches(existing,grant) ? uploaded(request,grant,true) : error("Upload key collision",409);
   const list=await inventory(bucket);
   // Soft prefix guard. Concurrent grants are not a centralized account quota.
@@ -165,8 +259,8 @@ async function upload(request,env) {
     onlyIf:new Headers({"If-None-Match":"*"}),
     storageClass:"Standard",
     sha256:grant.digest,
-    httpMetadata:{contentType:"video/mp4",cacheControl:"no-store",contentDisposition:"inline"},
-    customMetadata:{kind:MARKER,sha256:grant.digest,publishAt:String(grant.publishAt),retireAt:String(grant.retireAt)}
+    httpMetadata:{contentType:grant.mime,cacheControl:"no-store",contentDisposition:"inline"},
+    customMetadata:{kind:MARKER,mime:grant.mime,sha256:grant.digest,publishAt:String(grant.publishAt),retireAt:String(grant.retireAt)}
   });
   if(!object) {
     const race=await bucket.head(key);
@@ -190,11 +284,11 @@ function parseRange(value,size){
   }
   return {offset,length:end-offset+1};
 }
-async function serve(request,env,id){
-  const bucket=env.PRODUCT_IMAGES, key=keyFor(id);
+async function serve(request,env,id,mime){
+  const bucket=env.PRODUCT_IMAGES, key=keyFor(id,mime);
   const object=await bucket.head(key);
-  if(!approvedObject(object)||Number(object.customMetadata.retireAt)<=Date.now()) return notFound();
-  const headers=new Headers({...safeHeaders,"Content-Type":"video/mp4","Content-Disposition":"inline",
+  if(!approvedObject(object)||object.customMetadata.mime!==mime||Number(object.customMetadata.retireAt)<=Date.now()) return notFound();
+  const headers=new Headers({...safeHeaders,"Content-Type":mime,"Content-Disposition":"inline",
     "Accept-Ranges":"bytes","Content-Length":String(object.size),ETag:object.httpEtag});
   if(request.method==="HEAD") return new Response(null,{headers});
   const range=parseRange(request.headers.get("Range"),object.size);
@@ -226,17 +320,22 @@ async function cleanup(env){
 }
 export async function marketingVideoRoute(request, env, adminUser){
   const path=new URL(request.url).pathname;
-  if(!path.startsWith(ADMIN)&&!path.startsWith(PUBLIC)&&path!==UPLOAD) return null;
+  if(!path.startsWith(ADMIN)&&!path.startsWith(PUBLIC)&&path!==UPLOAD&&path!==AUTO_APPROVE) return null;
   if(!enabled(env)) return notFound();
   try {
     if(path.startsWith(PUBLIC)){
       if(!["GET","HEAD"].includes(request.method)) return notFound();
-      const match=/^([a-f0-9]{32})\.mp4$/.exec(path.slice(PUBLIC.length));
-      return match?await serve(request,env,match[1]):notFound();
+      const match=/^([a-f0-9]{32})\.(mp4|png|jpg|webp)$/.exec(path.slice(PUBLIC.length));
+      const mime=match&&Object.keys(TYPES).find(type=>TYPES[type].ext===match[2]);
+      return mime?await serve(request,env,match[1],mime):notFound();
     }
     if(path===UPLOAD) return request.method==="POST"?await upload(request,env):notFound();
+    if(path===AUTO_APPROVE) {
+      if(request.method!=="POST")return notFound();
+      return await automationUser(request,env)?await approve(request,env):error("Forbidden",403);
+    }
     if(!await adminUser(request,env)) return error("Forbidden",403);
-    if(path===ADMIN+"status"&&request.method==="GET") return reply({enabled:true,max_bytes:MAX_SIZE,max_objects:MAX_OBJECTS});
+    if(path===ADMIN+"status"&&request.method==="GET") return reply({enabled:true,max_bytes:MAX_SIZE,max_image_bytes:8*1024*1024,max_objects:MAX_OBJECTS});
     if(path===ADMIN+"approve"&&request.method==="POST") return await approve(request,env);
     if(path===ADMIN+"cleanup"&&request.method==="POST") return await cleanup(env);
     return notFound();

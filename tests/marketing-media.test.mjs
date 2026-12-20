@@ -4,9 +4,10 @@ import {readFileSync} from "node:fs";
 import {marketingVideoRoute} from "../src/marketing-videos.mjs";
 
 const ORIGIN = "https://acc-test.workers.dev";
-const PREFIX = "marketing/reels/v1/";
+const PREFIX = "marketing/media/v1/";
 const ADMIN = "Bearer authenticated-owner";
 const grantKey = "local-test-only".repeat(4);
+const autoKey = "f".repeat(64);
 const day = 86400000;
 const make = (path,method="GET",headers={},body) => new Request(ORIGIN+path,{method,headers,body});
 const owner = async r => r.headers.get("Authorization")===ADMIN;
@@ -49,14 +50,14 @@ class FakeR2 {
   async delete(keys) { for(const key of keys){assert.ok(key.startsWith(PREFIX));this.deletes.push(key);this.objects.delete(key);} }
 }
 function harness(){
-  const bucket=new FakeR2(),env={PRODUCT_IMAGES:bucket,ACC_MARKETING_VIDEO_GRANT_KEY:grantKey};
+  const bucket=new FakeR2(),env={PRODUCT_IMAGES:bucket,ACC_MARKETING_VIDEO_GRANT_KEY:grantKey,ACC_MARKETING_UPLOAD_KEY:autoKey};
   const request=(path,method="GET",headers={},body)=>marketingVideoRoute(make(path,method,headers,body),env,owner);
-  async function approve({bytes=file,publish=Date.now()+day,overrides={},auth=ADMIN}={}){
-    return request("/admin/marketing-videos/approve","POST",{"Authorization":auth,"Content-Type":"application/json"},
-      JSON.stringify({approved:true,sha256:await sha(bytes),size:bytes.length,publish_at:new Date(publish).toISOString(),...overrides}));
+  async function approve({bytes=file,publish=Date.now()+day,overrides={},auth=ADMIN,mime="video/mp4",automatic=false}={}){
+    return request(automatic?"/internal/marketing-media/approve":"/admin/marketing-media/approve","POST",{"Authorization":auth,"Content-Type":"application/json"},
+      JSON.stringify({approved:true,sha256:await sha(bytes),size:bytes.length,mime,publish_at:new Date(publish).toISOString(),...overrides}));
   }
   async function upload(grant,bytes=file,headers={}) {
-    return request("/internal/marketing-videos/upload","POST",{"Authorization":"Bearer "+grant,"Content-Type":"video/mp4",...headers},bytes);
+    return request("/internal/marketing-media/upload","POST",{"Authorization":"Bearer "+grant,"Content-Type":"video/mp4",...headers},bytes);
   }
   async function successful(){
     const resp=await approve();assert.equal(resp.status,201);
@@ -73,14 +74,14 @@ test("unrelated routes unchanged and feature fails closed without signing key",a
   assert.equal(await h.request("/product-images/photo.webp"),null);
   assert.equal(await h.request("/orders","POST"),null);
   delete h.env.ACC_MARKETING_VIDEO_GRANT_KEY;
-  assert.equal((await h.request("/admin/marketing-videos/status","GET",{Authorization:ADMIN})).status,404);
-  assert.equal((await h.request("/marketing-videos/"+"a".repeat(32)+".mp4")).status,404);
+  assert.equal((await h.request("/admin/marketing-media/status","GET",{Authorization:ADMIN})).status,404);
+  assert.equal((await h.request("/marketing-media/"+"a".repeat(32)+".mp4")).status,404);
 });
 test("only owner can approve, cleanup or get admin status; unsigned/tampered grants cannot write",async()=>{
   const h=harness();
   assert.equal((await h.approve({auth:"Bearer other"})).status,403);
-  assert.equal((await h.request("/admin/marketing-videos/cleanup","POST")).status,403);
-  assert.equal((await h.request("/admin/marketing-videos/status")).status,403);
+  assert.equal((await h.request("/admin/marketing-media/cleanup","POST")).status,403);
+  assert.equal((await h.request("/admin/marketing-media/status")).status,403);
   assert.equal((await h.upload("invalid")).status,403);
   let a=await (await h.approve()).json();
   assert.equal((await h.upload("x"+a.grant)).status,403);
@@ -108,7 +109,7 @@ test("approved bytes upload idempotently; changed file, wrong MIME and wrong len
   assert.equal(upload.status,201);
   const data=await upload.json();
   assert.equal(data.sha256,await sha(file));assert.equal(data.size,file.length);
-  assert.match(data.url,/^https:\/\/acc-test\.workers\.dev\/marketing-videos\/[a-f0-9]{32}\.mp4$/);
+  assert.match(data.url,/^https:\/\/acc-test\.workers\.dev\/marketing-media\/[a-f0-9]{32}\.mp4$/);
   assert.equal(Date.parse(data.available_until)-Date.parse(data.publish_at),7*day);
   const retry=await h.upload(a.grant);assert.equal(retry.status,200);assert.equal((await retry.json()).url,data.url);
   assert.equal(h.bucket.puts,1);
@@ -129,7 +130,7 @@ test("public anonymous HEAD, GET, range, suffix and invalid Range are served cor
   const bad=await h.request(path,"GET",{Range:"bytes="+file.length+"-"});
   assert.equal(bad.status,416);
   assert.equal((await h.request(path,"POST")).status,404);
-  assert.equal((await h.request("/marketing-videos/photo.webp")).status,404);
+  assert.equal((await h.request("/marketing-media/photo.webp")).status,404);
 });
 test("expired URLs become inaccessible; cleanup removes only expired approved prefix objects",async()=>{
   const h=harness(),{result}=await h.successful(),path=new URL(result.url).pathname;
@@ -143,8 +144,8 @@ test("expired URLs become inaccessible; cleanup removes only expired approved pr
   h.bucket.objects.set(unapproved,{object:{key:unapproved,size:100,httpMetadata:{contentType:"video/mp4"}}});
   const h2=await h.successful();
   assert.equal((await h.request(path)).status,404);
-  assert.equal((await h.request("/marketing-videos/"+"b".repeat(32)+".mp4")).status,404);
-  const cleanup=await h.request("/admin/marketing-videos/cleanup","POST",{Authorization:ADMIN});
+  assert.equal((await h.request("/marketing-media/"+"b".repeat(32)+".mp4")).status,404);
+  const cleanup=await h.request("/admin/marketing-media/cleanup","POST",{Authorization:ADMIN});
   assert.equal(cleanup.status,200);assert.equal((await cleanup.json()).deleted,1);
   assert.equal(h.bucket.objects.has(unrelated),true);assert.equal(h.bucket.objects.has(unapproved),true);
   assert.equal((await h.request(new URL(h2.result.url).pathname,"HEAD")).status,200);
@@ -164,4 +165,61 @@ test("expired scoped upload grant cannot write even before publication",async t=
   t.mock.method(Date,"now",()=>Date.parse(approval.expires_at)+1000);
   assert.equal((await h.upload(approval.grant)).status,403);
   assert.equal(h.bucket.puts,0);
+});
+
+const images = [
+  ["image/png","png","iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAGUlEQVR4nGM08NJlIAUwkaR6VMOohiGlAQAyUwDH3Nqo6gAAAABJRU5ErkJggg=="],
+  ["image/jpeg","jpg","/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAAQABADASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwDz6iiiuY5T/9k="],
+  ["image/webp","webp","UklGRjAAAABXRUJQVlA4ICQAAABwAQCdASoQABAAAUAmJYwCdAFAAAD+9uYGuLmyIo5ZnCvPgAA="]
+];
+test("real PNG, JPEG and WebP banners get immutable type-correct public links",async()=>{
+  const h=harness();
+  for(const [mime,ext,base64] of images){
+    const bytes=Buffer.from(base64,"base64");
+    const a=await h.approve({bytes,mime});
+    assert.equal(a.status,201,mime);
+    const grant=(await a.json()).grant;
+    assert.equal((await h.upload(grant,bytes,{"Content-Type":"video/mp4"})).status,415);
+    const result=await h.upload(grant,bytes,{"Content-Type":mime});
+    assert.equal(result.status,201,mime);
+    const data=await result.json();
+    assert.equal(data.mime,mime);
+    assert.ok(data.url.endsWith("."+ext),mime);
+    const path=new URL(data.url).pathname;
+    const head=await h.request(path,"HEAD");
+    assert.equal(head.status,200);
+    assert.equal(head.headers.get("Content-Type"),mime);
+    assert.equal(head.headers.get("Content-Length"),String(bytes.length));
+    assert.deepEqual(Buffer.from(await (await h.request(path)).arrayBuffer()),bytes);
+    assert.equal((await h.request(path.replace(/\.[^.]+$/,".mp4"))).status,404);
+  }
+});
+test("image approval blocks invalid structure, unsupported formats, image oversize",async()=>{
+  const h=harness();
+  assert.equal((await h.approve({mime:"image/svg+xml"})).status,400);
+  assert.equal((await h.approve({mime:"image/png",overrides:{size:9*1024*1024}})).status,400);
+  for(const [mime] of images){
+    const bytes=Buffer.alloc(64,65);
+    const a=await (await h.approve({bytes,mime})).json();
+    assert.equal((await h.upload(a.grant,bytes,{"Content-Type":mime})).status,415);
+  }
+  assert.equal(h.bucket.puts,0);
+});
+test("automation token only attests approved media; cannot authorize admin cleanup or status",async()=>{
+  const h=harness();
+  const auth="Bearer "+autoKey;
+  assert.equal((await h.approve({automatic:true,auth:"Bearer invalid"})).status,403);
+  assert.equal((await h.approve({automatic:true,auth,overrides:{approved:false}})).status,400);
+  assert.equal((await h.approve({automatic:true,auth:ADMIN})).status,403);
+  const response=await h.approve({automatic:true,auth});
+  assert.equal(response.status,201);
+  assert.equal((await h.approve({auth})).status,403);
+  assert.equal((await h.request("/admin/marketing-media/cleanup","POST",{Authorization:auth})).status,403);
+  assert.equal((await h.request("/admin/marketing-media/status","GET",{Authorization:auth})).status,403);
+  assert.equal((await h.upload(autoKey)).status,403);
+  const grant=(await response.json()).grant;
+  assert.equal((await h.upload(grant)).status,201);
+  delete h.env.ACC_MARKETING_UPLOAD_KEY;
+  assert.equal((await h.approve({automatic:true,auth})).status,403);
+  assert.equal((await h.approve()).status,201); // owner still supported
 });
