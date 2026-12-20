@@ -31,7 +31,7 @@ const catalog = [
 
 let mf, db, server, origin, browser;
 let telegramMode = "ok", telegramAttempts = [], unexpectedEgress = [];
-const forwardPaths = new Set(["/orders/guest", "/admin/orders", "/admin/orders/notify", "/admin/me",
+const forwardPaths = new Set(["/orders/guest", "/admin/orders", "/admin/orders/notify", "/admin/me", "/admin/marketing-media/status",
   "/catalog/products", "/admin/catalog/product", "/admin/catalog/photos", "/admin/catalog/visibility", "/internal/catalog-storage-check", "/admin/import/batches", "/admin/manual-product", "/admin/import/items", "/admin/import/item", "/admin/import/publish", "/catalog/size-stock", "/account/me", "/account/cart", "/admin.html", "/xlsx-reader.js"]);
 const mime = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript",
@@ -81,7 +81,7 @@ before(async () => {
       name: "acc-guest-integration",
       compatibilityDate: "2026-10-16",
       modulesRoot: root,
-      modules: ["src/index.js", "src/guest-orders.mjs", "src/catalog.mjs", "src/product-page.mjs", "checkout-rules.mjs"].map(path => ({
+      modules: ["src/index.js", "src/guest-orders.mjs", "src/catalog.mjs", "src/product-page.mjs", "src/marketing-videos.mjs", "checkout-rules.mjs"].map(path => ({
         type: "ESModule", path: join(root, path)
       })),
       d1Databases: { DB: "acc-guest-in-memory" },
