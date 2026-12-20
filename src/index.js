@@ -2,6 +2,7 @@ import { productPage } from "./product-page.mjs";
 import { articleFor, catalogInsert, catalogUpdate, isCatalogImage, listCatalog, loadCatalog, readCatalogCard, withoutCatalogRevision } from "./catalog.mjs";
 import { parseSizeStock } from "../checkout-rules.mjs";
 import { createGuestOrder, adminGuestOrders, catalogSizeStock, remainingStock } from "./guest-orders.mjs";
+import { marketingVideoRoute } from "./marketing-videos.mjs";
 
 const SITE_ORIGINS = new Set([
   "https://allacontactical.com.ua",
@@ -910,6 +911,9 @@ async function adminAsset(request, env, path) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (["/admin/marketing-media/","/internal/marketing-media/","/marketing-media/"].some(prefix=>url.pathname.startsWith(prefix))) {
+      return await marketingVideoRoute(request, env, adminUser) || new Response("Not found", {status:404});
+    }
     if (url.pathname === "/webhook" && request.method === "POST") return handleWebhook(request, env);
     if (url.pathname === "/orders" && request.method === "POST") return withCors(await handleCustomerOrder(request, env), request);
 
@@ -1190,3 +1194,4 @@ export default {
     return withCors(new Response("Not found", { status: 404 }), request);
   }
 };
+
