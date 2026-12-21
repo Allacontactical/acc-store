@@ -13,8 +13,47 @@
   }
   read();
 
+  const canonicalHost = "https://allacontactical.com.ua";
+  let categoryPageIds;
+  let sitemapPageIds;
+  function canonicalURL(id) {
+    return canonicalHost + "/products/" + encodeURIComponent(id) + "/";
+  }
   function productURL(id) {
     return "https://allacontactical-bot.allacontactical.workers.dev/product/" + encodeURIComponent(id);
+  }
+  // Only link to generated static product pages known to the current site.
+  // Catalog updates can arrive before the Pages sync; the Worker remains the
+  // usable fallback for such products rather than creating broken SEO links.
+  function listedOnCategory(id) {
+    if (!categoryPageIds) {
+      categoryPageIds = new Set();
+      for (const link of document.querySelectorAll('a[href^="/products/"]')) {
+        const match = /^\/products\/(\d{1,20})\/$/.exec(link.getAttribute("href") || "");
+        if (match) categoryPageIds.add(match[1]);
+      }
+    }
+    return categoryPageIds.has(id);
+  }
+  function publishedInSitemap(id) {
+    if (!sitemapPageIds) {
+      sitemapPageIds = fetch("/sitemap.xml", {cache: "no-cache"})
+        .then(response => {
+          if (!response.ok) throw new Error("sitemap");
+          return response.text();
+        })
+        .then(source => {
+          const xml = new DOMParser().parseFromString(source, "application/xml");
+          const ids = new Set();
+          for (const node of xml.getElementsByTagNameNS("*", "loc")) {
+            const match = /^https:\/\/allacontactical\.com\.ua\/products\/(\d{1,20})\/$/.exec(node.textContent.trim());
+            if (match) ids.add(match[1]);
+          }
+          return ids;
+        })
+        .catch(() => new Set());
+    }
+    return sitemapPageIds.then(ids => ids.has(id));
   }
   function status(message) {
     let region = document.getElementById("acc-product-feedback");
@@ -97,7 +136,9 @@
     showVariants(parent, product);
     const id=String(product.id);
     if (!validId(id)) return;
-    const url=productURL(id), tools=document.createElement("div");
+    const knownPage=listedOnCategory(id);
+    let url=knownPage ? canonicalURL(id) : productURL(id);
+    const tools=document.createElement("div");
     tools.className="product-card-actions acc-product-actions";
     const favorite=control(favorites.has(id)?"♥ В обраному":"♡ В обране",()=>toggle(id));
     favorite.dataset.favoriteId=id;favorite.setAttribute("aria-pressed",String(favorites.has(id)));
@@ -110,6 +151,13 @@
     });
     const direct=document.createElement("a");
     direct.href=url;direct.textContent="Сторінка товару";
+    if (!knownPage) {
+      publishedInSitemap(id).then(published => {
+        if (!published) return;
+        url=canonicalURL(id);
+        direct.href=url;
+      });
+    }
     tools.append(favorite,share,control("Копіювати посилання",()=>copy(url)),direct);
     parent.append(tools);
   }
