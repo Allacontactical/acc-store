@@ -1,0 +1,80 @@
+name: Publish confirmed Rocky ProHunter set size
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/acc-rocky-size-20261222.yml']
+permissions:
+  contents: read
+concurrency:
+  group: allacontactical-production-worker
+  cancel-in-progress: false
+jobs:
+  apply:
+    if: github.repository == 'Allacontactical/acc-store' && github.ref == 'refs/heads/main'
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Validate exact approved change and prepare guarded update
+        run: |
+          set -euo pipefail
+          git show HEAD^:products.json > "$RUNNER_TEMP/before.json"
+          curl -fsS --max-time 30 https://allacontactical-bot.allacontactical.workers.dev/catalog/products -o "$RUNNER_TEMP/live-before.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          t=Path(os.environ["RUNNER_TEMP"])
+          sku="2457976790"
+          fields=("description","description_ru","size_stock")
+          def load(path):
+              data=json.loads(Path(path).read_text())
+              result={str(r["id"]):r for r in data}
+              assert len(result)==len(data)
+              return result
+          old=load(t/"before.json")
+          new=load("products.json")
+          live=load(t/"live-before.json")
+          assert old.keys()==new.keys()
+          assert {k for k in old if old[k]!=new[k]}=={sku}
+          a,b,c=old[sku],new[sku],live[sku]
+          assert {**a, **{f:b[f] for f in fields}}==b
+          assert b["size_stock"]==[{"size":"КУРТКА XXL / НАГРУДНИК XL","quantity":1}]
+          assert "Куртка — XXL; нагрудник — XL." in b["description"]
+          assert a["price"]==b["price"]==c["price"]==13600
+          assert c["title"]==a["title"] and c["image"]==a["image"] and c["quantity"]=="1" and c["availability_status"]=="in_stock"
+          assert not c.get("hidden") and c.get("visible") is not False
+          assert c.get("size_stock") in (None,[])
+          assert c["description"]==a["description"] and c["description_ru"]==a["description_ru"]
+          def q(v): return "'"+v.replace("'","''")+"'"
+          args=", ".join([q("$.description"),q(b["description"]),q("$.description_ru"),q(b["description_ru"]),q("$.size_stock"),"json("+q(json.dumps(b["size_stock"],ensure_ascii=False))+")"])
+          guards=" AND ".join("json_extract(product_json,"+q("$."+f)+")="+q(str(c[f])) for f in ("title","image","description","description_ru"))
+          sql="UPDATE catalog_products SET product_json=json_set(product_json,"+args+"), revision=revision+1 WHERE id="+q(sku)+" AND "+guards+" AND json_extract(product_json,'$.price')=13600 AND json_extract(product_json,'$.quantity')='1' AND json_extract(product_json,'$.availability_status')='in_stock' AND COALESCE(json_array_length(json_extract(product_json,'$.size_stock')),0)=0 AND COALESCE(json_extract(product_json,'$.hidden'),0)=0 AND COALESCE(json_extract(product_json,'$.visible'),1)<>0;"
+          (t/"rocky.sql").write_text(sql)
+          PY
+      - name: Apply one owner-confirmed set size to production
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -euo pipefail
+          npx --yes wrangler@4.160.0 d1 execute acc-catalog-db --remote --config wrangler.jsonc --yes --file "$RUNNER_TEMP/rocky.sql"
+      - name: Verify exact public change
+        run: |
+          set -euo pipefail
+          curl -fsS --max-time 30 https://allacontactical-bot.allacontactical.workers.dev/catalog/products -o "$RUNNER_TEMP/live-after.json"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          t=Path(os.environ["RUNNER_TEMP"])
+          def item(path):
+              return next(p for p in json.loads(Path(path).read_text()) if str(p["id"])=="2457976790")
+          before=item(t/"live-before.json")
+          after=item(t/"live-after.json")
+          target=item("products.json")
+          assert after=={**before,**{f:target[f] for f in ("description","description_ru","size_stock")}}
+          print("Rocky set size publicly verified; quantity and price unchanged.")
+          PY
