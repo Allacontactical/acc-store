@@ -14,6 +14,7 @@
 
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <link rel="preload" as="image" imagesrcset="./assets/acc-hero-960-v1.webp 960w, ./assets/acc-hero-1440-v1.webp 1440w, ./assets/acc-hero-1920-v1.webp 1920w" imagesizes="(max-width: 600px) 480px, 100vw" fetchpriority="high">
   <meta name="theme-color" content="#20251d">
   <meta name="description" content="Мисливські куртки, штани, костюми, взуття та тактичне спорядження. Обирайте екіпірування AllaconTactical і оформлюйте замовлення онлайн.">
   <title>AllaconTactical — магазин преміального мисливського та тактичного екіпірування в Україні</title>
@@ -661,11 +662,11 @@
   <script src="./product-gallery.js?v=20261114-lightbox2" defer></script>
   <link rel="icon" type="image/webp" href="./assets/acc-brand-96-v1.webp">
   <link rel="stylesheet" href="./checkout.css">
-  <script type="module" src="./checkout.mjs"></script>
   <link rel="stylesheet" href="./product-description.css">
-  <script src="./product-description.js"></script>
-  <script src="./catalog-data.js"></script>
-  <script src="./product-actions.js?v=9f1c125d"></script>
+  <script src="./product-description.js" defer></script>
+  <script src="./catalog-data.js" defer></script>
+  <script src="./product-actions.js?v=9f1c125d" defer></script>
+  <script type="module" src="./checkout.mjs"></script>
 </head>
 
 <body>
@@ -984,7 +985,8 @@
   </script>
 
   <script>
-    (function () {
+    // Deferred storefront scripts are available when this listener runs.
+    document.addEventListener("DOMContentLoaded", function () {
       var grid = document.getElementById("productGrid");
       var count = document.getElementById("catalogCount");
       var featuredIds = [
@@ -1146,7 +1148,7 @@ var result=document.createDocumentFragment();copyChildren(parsed.body,result);re
         }, { rootMargin: "240px" });
         reveal.observe(document.getElementById("products"));
       } else loadFeatured();
-    }());
+    }, { once: true });
  
     (function(){
       var headerSearch=document.querySelector(".header-search");
