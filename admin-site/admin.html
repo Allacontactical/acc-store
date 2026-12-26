@@ -34,7 +34,7 @@ small{color:var(--muted)}@media(max-width:600px){main{width:96%;margin-top:14px}
 </style></head>
 <body><main>
 <header><div><h1>ALLACONTACTICAL — Админ-панель</h1><small>Заказы и управление каталогом</small></div><button id="logout" class="secondary hidden">Выйти</button></header>
-<section id="login" class="panel"><h2>Вход администратора</h2><p class="muted">Вход подтверждается через Telegram. Доступ к данным проверяется сервером по разрешённому Telegram ID.</p><button id="loginBtn">Войти через Telegram</button><p id="loginMsg" class="notice">Для входа откройте Telegram по ссылке и нажмите Start.</p></section>
+<section id="login" class="panel"><h2>Вход администратора</h2><p class="muted">Вход подтверждается через Telegram. Доступ к данным проверяется сервером по разрешённому Telegram ID.</p><button id="loginBtn">Войти через Telegram</button><p id="loginMsg" class="notice" role="status">Создайте запрос и подтвердите его в Telegram, даже на другом устройстве.</p><div id="loginApproval" class="hidden"><p>Подтвердите только запрос, который вы создали сами. Не открывайте новую админку после подтверждения.</p><p><a id="loginTelegram" target="_blank" rel="noopener noreferrer">Открыть Telegram</a></p><p>Или отправьте эту команду в личный чат с ботом @Allacontactical_bot:</p><input id="loginCommand" aria-label="Одноразовая команда Telegram" readonly autocomplete="off"><button id="loginCopy" class="secondary" type="button">Копировать команду</button><button id="loginReset" class="secondary" type="button">Создать новый запрос</button><p class="muted">Исходное окно ожидает подтверждения автоматически. Срок запроса — 5 минут.</p></div></section>
 <section id="workspace" class="hidden">
 <section class="panel" aria-labelledby="ordersTitle">
   <div class="row"><h2 id="ordersTitle">Заказы ACC</h2><button id="loadOrders" type="button" class="secondary">Обновить</button></div>
@@ -694,41 +694,85 @@ $("moreOrders").onclick = () => loadOrders(true);
 function showWorkspace(){ $("login").classList.add("hidden");$("workspace").classList.remove("hidden");$("logout").classList.remove("hidden");loadBatches();loadOrders();}
 function showLogin(){ ordersVersion++;ordersCursor=null;$("ordersList").replaceChildren();$("moreOrders").classList.add("hidden");msg("ordersStatus","");$("login").classList.remove("hidden");$("workspace").classList.add("hidden");$("logout").classList.add("hidden");}
 async function verify(){if(!token)return showLogin();try{await api("/admin/me");showWorkspace();}catch(_){token="";sessionStorage.removeItem("acc_admin_session");showLogin();}}
+let loginTimer=null, loginChecking=false;
+function readLoginRequest(){
+ try{return JSON.parse(sessionStorage.getItem("acc_admin_device_request")||"null");}catch(_){return null;}
+}
+function clearLoginRequest(){
+ clearTimeout(loginTimer);loginTimer=null;
+ sessionStorage.removeItem("acc_admin_device_request");
+ sessionStorage.removeItem("acc_admin_challenge");
+ $("loginApproval").classList.add("hidden");
+ $("loginCommand").value="";
+ $("loginTelegram").removeAttribute("href");
+ $("loginBtn").textContent="Войти через Telegram";
+ $("loginBtn").onclick=startLogin;
+}
+function showLoginRequest(d){
+ $("loginApproval").classList.remove("hidden");
+ $("loginTelegram").href=d.url;
+ $("loginCommand").value=d.command;
+ $("loginBtn").textContent="Проверить вход";
+ $("loginBtn").onclick=checkLogin;
+ msg("loginMsg","Ожидаю подтверждение в Telegram…");
+}
+function scheduleLoginCheck(){
+ clearTimeout(loginTimer);loginTimer=setTimeout(checkLogin,3000);
+}
 async function checkLogin(){
- const challenge=sessionStorage.getItem("acc_admin_challenge");
- if(!challenge){msg("loginMsg","Сначала нажмите «Войти через Telegram».");return;}
+ if(loginChecking)return;
+ const d=readLoginRequest();
+ if(!d){clearLoginRequest();return;}
+ if(Date.now()>=d.expires){clearLoginRequest();msg("loginMsg","Запрос истёк. Создайте новый.");return;}
+ loginChecking=true;
  try{
-  msg("loginMsg","Проверяю подтверждение в Telegram…");
-  const s=await fetch(API+"/auth/status",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({token:challenge}),cache:"no-store"});
+  const s=await fetch(API+"/auth/status",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({token:d.token}),cache:"no-store"});
   const v=await s.json();
+  if(readLoginRequest()?.token!==d.token)return;
+  if(v.status==="authenticated" && s.ok){
+   clearLoginRequest();token=v.session_token;sessionStorage.setItem("acc_admin_session",token);await verify();return;
+  }
+  if(["expired","consumed","not_found"].includes(v.status)){
+   clearLoginRequest();msg("loginMsg","Запрос больше не действует. Создайте новый.");return;
+  }
   if(!s.ok)throw new Error(v.error||("HTTP "+s.status));
-  if(v.status==="authenticated"){
-   sessionStorage.removeItem("acc_admin_challenge");
-   token=v.session_token;sessionStorage.setItem("acc_admin_session",token);await verify();
-  }else msg("loginMsg","Статус входа: "+v.status+". После нажатия Start подождите немного и проверьте снова.");
- }catch(e){msg("loginMsg","Не удалось проверить вход: "+e.message);}
+  msg("loginMsg","Ожидаю подтверждение в Telegram. Оставьте это окно открытым.");
+ }catch(e){
+  if(readLoginRequest()?.token===d.token)msg("loginMsg","Проверка входа временно недоступна: "+e.message+". Повторю автоматически.");
+ }finally{
+  loginChecking=false;
+  if(readLoginRequest())scheduleLoginCheck();
+ }
 }
 async function startLogin(){
- let popup=null;
+ if(loginChecking)return;
+ clearLoginRequest();
+ $("loginBtn").disabled=true;
  try{
-  popup=window.open("about:blank","_blank");
-  if(popup)popup.opener=null;
   msg("loginMsg","Создаю запрос на вход…");
-  const r=await fetch(API+"/auth/start",{method:"POST",cache:"no-store"});
+  const r=await fetch(API+"/auth/start",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({mode:"admin"}),cache:"no-store"});
   const d=await r.json();
   if(!r.ok)throw new Error(d.error||"Не удалось начать вход");
-  sessionStorage.setItem("acc_admin_challenge",d.token);
-  $("loginBtn").textContent="Проверить вход";
-  $("loginBtn").onclick=checkLogin;
-  if(popup){popup.location=d.telegram_url;msg("loginMsg","Откройте Telegram, нажмите Start, затем вернитесь сюда и нажмите «Проверить вход». Запрос сохранится даже после обновления страницы.");}
-  else{
-   msg("loginMsg","Браузер заблокировал новое окно. Откройте Telegram по ссылке ниже, нажмите Start, затем вернитесь сюда и нажмите «Проверить вход».");
-   const a=document.createElement("a");a.href=d.telegram_url;a.target="_blank";a.rel="noopener noreferrer";a.textContent="Открыть Telegram-бота AllaconTactical";a.style.display="block";a.style.marginTop="10px";$("loginMsg").append(a);
-  }
- }catch(e){if(popup)popup.close();msg("loginMsg","Ошибка: "+e.message);}
+  if(!/^[a-f0-9]{64}$/.test(d.token)||!/^\/start admin_[a-f0-9]{56}$/.test(d.approval_command))throw new Error("Новый механизм входа ещё не доступен");
+  const value={token:d.token,command:d.approval_command,url:d.telegram_url,expires:Date.now()+d.expires_in*1000};
+  sessionStorage.setItem("acc_admin_device_request",JSON.stringify(value));
+  showLoginRequest(value);scheduleLoginCheck();
+ }catch(e){msg("loginMsg","Ошибка: "+e.message);}
+ finally{$("loginBtn").disabled=false;}
 }
 $("loginBtn").onclick=startLogin;
-if(sessionStorage.getItem("acc_admin_challenge")){$("loginBtn").textContent="Проверить вход";$("loginBtn").onclick=checkLogin;}
+$("loginCopy").onclick=async()=>{
+ const field=$("loginCommand");
+ try{await navigator.clipboard.writeText(field.value);msg("loginMsg","Команда скопирована. Отправьте её боту в Telegram.");}
+ catch(_){field.focus();field.select();msg("loginMsg","Выделенная команда готова к копированию.");}
+};
+$("loginReset").onclick=startLogin;
+sessionStorage.removeItem("acc_admin_challenge");
+const savedLogin=readLoginRequest();
+if(!token&&savedLogin){
+ if(savedLogin.expires>Date.now()){showLoginRequest(savedLogin);scheduleLoginCheck();}
+ else clearLoginRequest();
+}
 $("logout").onclick=async()=>{try{await api("/auth/logout",{method:"POST"});}catch(_){}token="";sessionStorage.removeItem("acc_admin_session");showLogin();};
 $("csvFile").onchange=()=>{$("uploadBtn").disabled=!$("csvFile").files.length;msg("uploadMsg","");};
 async function readWorkbook(file) {
