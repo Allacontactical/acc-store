@@ -68,11 +68,22 @@ async function telegramSend(env, chatId, text, replyMarkup) {
   });
   return response.ok;
 }
+// The admin device flow keeps the polling secret in the originating browser.
+async function adminApprovalCode(secret) {
+  return (await sha256("acc-admin-approval-v1:" + secret)).slice(0, 56);
+}
+async function adminChallengeHash(code) {
+  return sha256("acc-admin-challenge-v1:" + code);
+}
 async function handleAuthStart(request, env) {
   if (!env.DB) return json({ error: "D1 binding DB is not configured" }, 503);
   if (!env.TELEGRAM_BOT_USERNAME) return json({ error: "Telegram bot username is not configured" }, 503);
-  const raw = randomToken(28); // 56 hex chars; login_ prefix keeps Telegram start payload within its 64-char limit.
-  const tokenHash = await sha256(raw);
+  const body = await request.json().catch(() => ({}));
+  const isAdmin = body?.mode === "admin";
+  if (isAdmin && !env.ADMIN_TELEGRAM_ID) return json({ error: "Admin login is not configured" }, 503);
+  const raw = randomToken(isAdmin ? 32 : 28);
+  const approvalCode = isAdmin ? await adminApprovalCode(raw) : raw;
+  const tokenHash = isAdmin ? await adminChallengeHash(approvalCode) : await sha256(raw);
   const expiresAt = new Date(Date.now() + CHALLENGE_TTL_SECONDS * 1000).toISOString();
   await env.DB.prepare(
     "INSERT INTO login_challenges (token_hash, status, expires_at) VALUES (?, 'pending', ?)"
@@ -80,7 +91,8 @@ async function handleAuthStart(request, env) {
   return json({
     token: raw,
     expires_in: CHALLENGE_TTL_SECONDS,
-    telegram_url: `https://t.me/${env.TELEGRAM_BOT_USERNAME.replace(/^@/, "")}?start=login_${raw}`
+    telegram_url: `https://t.me/${env.TELEGRAM_BOT_USERNAME.replace(/^@/, "")}?start=${isAdmin ? "admin_" : "login_"}${approvalCode}`,
+    ...(isAdmin ? { approval_command: "/start admin_" + approvalCode } : {})
   }, 201);
 }
 async function handleAuthStatus(request, env) {
@@ -88,10 +100,11 @@ async function handleAuthStatus(request, env) {
   let payload;
   try { payload = await request.json(); } catch { return json({ error: "Invalid JSON" }, 400); }
   const raw = typeof payload.token === "string" ? payload.token : "";
-  if (!/^[a-f0-9]{56}$/.test(raw)) return json({ error: "Invalid login token" }, 400);
-  const tokenHash = await sha256(raw);
+  const isAdmin = /^[a-f0-9]{64}$/.test(raw);
+  if (!isAdmin && !/^[a-f0-9]{56}$/.test(raw)) return json({ error: "Invalid login token" }, 400);
+  const tokenHash = isAdmin ? await adminChallengeHash(await adminApprovalCode(raw)) : await sha256(raw);
   const challenge = await env.DB.prepare(
-    "SELECT status, expires_at FROM login_challenges WHERE token_hash = ?"
+    "SELECT status, expires_at, telegram_user_id FROM login_challenges WHERE token_hash = ?"
   ).bind(tokenHash).first();
   if (!challenge) return json({ status: "not_found" }, 404);
   if (Date.parse(challenge.expires_at) <= Date.now()) {
@@ -100,10 +113,13 @@ async function handleAuthStatus(request, env) {
     return json({ status: "expired" });
   }
   if (challenge.status !== "approved") return json({ status: challenge.status });
+  if (isAdmin && (!env.ADMIN_TELEGRAM_ID || String(challenge.telegram_user_id) !== String(env.ADMIN_TELEGRAM_ID))) {
+    return json({ error: "Forbidden" }, 403);
+  }
 
   const claimed = await env.DB.prepare(
-    "UPDATE login_challenges SET status = 'consumed' WHERE token_hash = ? AND status = 'approved' RETURNING telegram_user_id"
-  ).bind(tokenHash).first();
+    "UPDATE login_challenges SET status = 'consumed' WHERE token_hash = ? AND status = 'approved' AND expires_at > ? RETURNING telegram_user_id"
+  ).bind(tokenHash, new Date().toISOString()).first();
   if (!claimed?.telegram_user_id) return json({ status: "consumed" }, 409);
 
   const user = await env.DB.prepare(
@@ -773,12 +789,17 @@ async function handleWebhook(request, env) {
 
   if (command === "/start") {
     const payload = fullText.split(/\s+/)[1] || "";
-    const match = payload.match(/^login_([a-f0-9]{56})$/);
+    const match = payload.match(/^(login|admin)_([a-f0-9]{56})$/);
     if (match && env.DB) {
       if (String(message.from?.id) !== String(chatId) || (message.chat.type && message.chat.type !== "private")) {
         return new Response("OK");
       }
-      const hash = await sha256(match[1]);
+      const isAdmin = match[1] === "admin";
+      if (isAdmin && (!env.ADMIN_TELEGRAM_ID || String(message.from.id) !== String(env.ADMIN_TELEGRAM_ID))) {
+        await telegramSend(env, chatId, "Вхід адміністратора недоступний.");
+        return new Response("OK");
+      }
+      const hash = isAdmin ? await adminChallengeHash(match[2]) : await sha256(match[2]);
       const result = await env.DB.prepare(
         `UPDATE login_challenges
          SET status = 'approved', telegram_user_id = ?
@@ -795,7 +816,7 @@ async function handleWebhook(request, env) {
              updated_at = strftime('%Y-%m-%dT%H:%M:%fZ','now')`
         ).bind(String(message.from.id), message.from.username || null, message.from.first_name || null, message.from.last_name || null).run();
         if (env.ADMIN_TELEGRAM_ID && String(message.from.id) === String(env.ADMIN_TELEGRAM_ID)) {
-          await telegramSend(env, chatId, "Вхід адміністратора підтверджено. Відкрийте панель керування ACC:", { inline_keyboard: [[{ text: "Відкрити адмін-панель ACC", url: "https://allacontactical-bot.allacontactical.workers.dev/admin.html" }]] });
+          await telegramSend(env, chatId, "Вхід адміністратора підтверджено. Поверніться до ТОГО САМОГО вікна браузера, у якому був створений запит. Нову адмін-панель відкривати не потрібно.");
         } else {
           await telegramSend(env, chatId, "Вхід підтверджено. Поверніться до особистого кабінету AllaconTactical за посиланням:\nhttps://allacontactical.com.ua/account.html", { inline_keyboard: [[{ text: "Відкрити особистий кабінет", url: "https://allacontactical.com.ua/account.html" }]] });
         }

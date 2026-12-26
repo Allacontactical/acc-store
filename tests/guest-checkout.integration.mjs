@@ -32,7 +32,7 @@ const catalog = [
 let mf, db, server, origin, browser;
 let telegramMode = "ok", telegramAttempts = [], unexpectedEgress = [];
 const forwardPaths = new Set(["/orders/guest", "/admin/orders", "/admin/orders/notify", "/admin/me",
-  "/catalog/products", "/admin/catalog/product", "/admin/catalog/photos", "/admin/catalog/visibility", "/internal/catalog-storage-check", "/admin/import/batches", "/admin/manual-product", "/admin/import/items", "/admin/import/item", "/admin/import/publish", "/catalog/size-stock", "/account/me", "/account/cart", "/admin.html", "/xlsx-reader.js"]);
+  "/catalog/products", "/admin/catalog/product", "/admin/catalog/photos", "/admin/catalog/visibility", "/internal/catalog-storage-check", "/admin/import/batches", "/admin/manual-product", "/admin/import/items", "/admin/import/item", "/admin/import/publish", "/catalog/size-stock", "/account/me", "/account/cart", "/admin.html", "/xlsx-reader.js", "/auth/start", "/auth/status"]);
 const mime = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript",
   ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".jpg": "image/jpeg"
@@ -88,7 +88,8 @@ before(async () => {
       r2Buckets: { PRODUCT_IMAGES: "acc-test-photos" },
       bindings: {
         GUEST_ORDER_ENABLED: "true", GUEST_ORDER_TELEGRAM_ENABLED: "true",
-        ACC_CONTENTS_TOKEN: "fake-github-test-only", TELEGRAM_BOT_TOKEN: "fake-test-only", ADMIN_TELEGRAM_ID: "99001"
+        ACC_CONTENTS_TOKEN: "fake-github-test-only", TELEGRAM_BOT_TOKEN: "fake-test-only", ADMIN_TELEGRAM_ID: "99001",
+        TELEGRAM_BOT_USERNAME: "Allacontactical_bot", TELEGRAM_WEBHOOK_SECRET: "integration-test-webhook-secret"
       },
       serviceBindings: {
         ASSETS: async request => {
@@ -806,4 +807,71 @@ for (const width of [390,1366]) test(`gallery at ${width}px preserves original b
   const stale=await api("/admin/catalog/photos",{method:"PUT",token:adminToken,data:{id:product.id,revision:report.revision,images:[image]}});
   assert.equal(stale.status,409);
   assert.equal((await api("/admin/catalog/photos",{method:"PUT",token:customerToken,data:{id:product.id,revision:9,images:[image]}})).status,403);
+});
+
+
+// Device approval is exercised using a private fake Telegram webhook and isolated D1.
+async function adminDeviceRequest() {
+  const result = await api("/auth/start", { method: "POST", data: { mode: "admin" } });
+  assert.equal(result.status, 201);
+  const body = await result.json();
+  assert.match(body.token, /^[a-f0-9]{64}$/);
+  assert.match(body.approval_command, /^\/start admin_[a-f0-9]{56}$/);
+  assert.equal(new URL(body.telegram_url).searchParams.get("start"), body.approval_command.split(" ")[1]);
+  assert.ok(!body.telegram_url.includes(body.token));
+  return body;
+}
+const devicePoll = token => api("/auth/status", { method: "POST", data: { token } });
+const deviceApprove = (command, id, secret = "integration-test-webhook-secret") => api("/webhook", {
+  method: "POST",
+  requestHeaders: { "X-Telegram-Bot-Api-Secret-Token": secret },
+  data: { message: { from: { id }, chat: { id, type: "private" }, text: command } }
+});
+test("admin device login separates proof from approval, limits identity, and consumes once", async () => {
+  const d = await adminDeviceRequest();
+  const publicCode = d.approval_command.split("_")[1];
+  assert.equal((await (await devicePoll(d.token)).json()).status, "pending");
+  assert.equal((await deviceApprove(d.approval_command, 99001, "wrong-secret")).status, 403);
+  assert.equal((await deviceApprove(d.approval_command, 99002)).status, 200);
+  assert.equal((await (await devicePoll(d.token)).json()).status, "pending");
+  assert.equal((await devicePoll(publicCode)).status, 404);
+  assert.equal((await deviceApprove(d.approval_command.replace("admin_", "login_"), 99001)).status, 200);
+  assert.equal((await (await devicePoll(d.token)).json()).status, "pending");
+  assert.equal((await deviceApprove(d.approval_command, 99001)).status, 200);
+  assert.equal((await devicePoll(publicCode)).status, 404);
+  const responses = await Promise.all([devicePoll(d.token), devicePoll(d.token)]);
+  const states = await Promise.all(responses.map(r => r.json()));
+  assert.equal(states.filter(state => state.status === "authenticated").length, 1);
+  const session = states.find(state => state.status === "authenticated").session_token;
+  assert.equal((await api("/admin/me", { token: session })).status, 200);
+  assert.equal((await (await devicePoll(d.token)).json()).status, "consumed");
+  const expired = await adminDeviceRequest();
+  const expiredHash = createHash("sha256").update("acc-admin-challenge-v1:" + expired.approval_command.split("_")[1]).digest("hex");
+  await db.prepare("UPDATE login_challenges SET expires_at = ? WHERE token_hash = ?").bind("2000-01-01", expiredHash).run();
+  await deviceApprove(expired.approval_command, 99001);
+  assert.equal((await (await devicePoll(expired.token)).json()).status, "expired");
+});
+test("legacy customer login remains compatible", async () => {
+  const started = await api("/auth/start", { method: "POST" });
+  const legacy = await started.json();
+  assert.match(legacy.token, /^[a-f0-9]{56}$/);
+  assert.equal((await deviceApprove("/start login_" + legacy.token, 99002)).status, 200);
+  const result = await (await devicePoll(legacy.token)).json();
+  assert.equal(result.status, "authenticated");
+  assert.equal((await api("/admin/me", { token: result.session_token })).status, 403);
+});
+test("admin UI resumes device approval after reload and signs in without a popup", async t => {
+  const page = await mobile(t, 412, 915);
+  await page.goto(origin + "/_api/admin.html");
+  await page.getByRole("button", { name: "Войти через Telegram" }).click();
+  const field = page.locator("#loginCommand");
+  await field.waitFor({ state: "visible" });
+  const command = await field.inputValue();
+  assert.match(command, /^\/start admin_[a-f0-9]{56}$/);
+  await page.reload();
+  await field.waitFor({ state: "visible" });
+  assert.equal(await field.inputValue(), command);
+  await deviceApprove(command, 99001);
+  await page.locator("#workspace").waitFor({ state: "visible", timeout: 10000 });
+  assert.equal(await page.locator("#login").isVisible(), false);
 });
