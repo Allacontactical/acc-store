@@ -35,119 +35,32 @@ jobs:
           PY
           npx --yes wrangler@4.160.0 d1 execute acc-catalog-db --remote --config wrangler.jsonc --json --command "SELECT COUNT(*) AS matches FROM catalog_products WHERE id='3262747856' OR (lower(json_extract(product_json,'$.title')) LIKE '%taigan%' AND lower(json_extract(product_json,'$.title')) LIKE '%stalker%')" > "$RUNNER_TEMP/duplicates.json"
           jq -e '.[0].results[0].matches == 0' "$RUNNER_TEMP/duplicates.json"
-      - name: Retrieve and losslessly encode the ten original seller photos
+      - name: Verify ten owner-authorized ACC-hosted images and prepare one D1 insert
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/taigan"
-          i=0
-          for id in 7860399119 7860399120 7860399121 7860399123 7860399122 7860399126 7860399125 7860399132 7860399131 7860399128; do
-            i=$((i+1))
-            curl -fsS --max-time 40 "https://images.prom.ua/${id}_w640_h640_demisezonnyj-ohotnichij-kostyum.jpg" -o "$RUNNER_TEMP/taigan/$i.jpg"
-          done
-          python3 -m pip install --disable-pip-version-check Pillow==11.3.0
           python3 - <<'PY'
-          import hashlib,json,os
+          import hashlib,json,os,re,subprocess
           from pathlib import Path
-          from PIL import Image,ImageOps
           tmp=Path(os.environ["RUNNER_TEMP"])
-          source_ids=(7860399119,7860399120,7860399121,7860399123,7860399122,7860399126,7860399125,7860399132,7860399131,7860399128)
-          images=[]; keys=[]; hashes=set(); webp_hashes=set(); manifest=[]
-          for i in range(1,11):
-              path=tmp/"taigan"/f"{i}.jpg"
-              data=path.read_bytes()
-              assert 10000 <= len(data) <= 10_000_000
-              with Image.open(path) as im:
-                  assert im.format=="JPEG" and min(im.size)>=500
-                  im.verify()
-              digest=hashlib.sha256(data).hexdigest()
-              assert digest not in hashes
-              hashes.add(digest)
-              # The original JPEG remains untouched. Normalize EXIF orientation while
-              # retaining decoded display pixels; no resize, crop, or retouch.
-              converted=tmp/"taigan"/f"{i}.webp"
-              with Image.open(path) as original:
-                  visual=ImageOps.exif_transpose(original).convert("RGB")
-                  icc=original.info.get("icc_profile")
-                  opts={"icc_profile":icc} if icc else {}
-                  visual.save(converted,format="WEBP",lossless=True,quality=100,method=6,**opts)
-              webp=converted.read_bytes()
-              assert 12 <= len(webp) <= 8*1024*1024
-              assert webp[:4]==b"RIFF" and webp[8:12]==b"WEBP"
-              with Image.open(converted) as result:
-                  assert result.format=="WEBP"
-                  assert result.size==visual.size and result.convert("RGB").tobytes()==visual.tobytes()
-                  if icc: assert result.info.get("icc_profile")==icc
-              webp_digest=hashlib.sha256(webp).hexdigest()
-              assert webp_digest not in webp_hashes
-              webp_hashes.add(webp_digest)
-              key=f"taigan-stalker-mountain-3262747856-{i}-{digest[:24]}.webp"
-              source=f"https://images.prom.ua/{source_ids[i-1]}_w640_h640_demisezonnyj-ohotnichij-kostyum.jpg"
-              url="https://allacontactical-bot.allacontactical.workers.dev/product-images/"+key
-              keys.append(key)
+          manifest=json.loads('[{"url":"https://allacontactical-bot.allacontactical.workers.dev/product-images/ec67bcecb31b29609ad7de9a.webp","sha256":"bea5129d60e5c63133248645f46a7e326645652f90cd2f2cfd06f2a06482f450","size":437888},{"url":"https://allacontactical-bot.allacontactical.workers.dev/product-images/030248a8bade91051fd07e18.webp","sha256":"3fa24db36d7908499193ebcee814148206d8bdadbca57bcb086d795dfdeab5f2","size":375132},{"url":"https://allacontactical-bot.allacontactical.workers.dev/product-images/2fe8445a1f8d6b42b75e9dc1.webp","sha256":"54ba9fa7baba669f31f70c806a28df970e724c84f30f997e7ee9dd618012ac66","size":422034},{"url":"https://allacontactical-bot.allacontactical.workers.dev/product-images/83aa00131899297e38237136.webp","sha256":"ab0f2149d6ef8c4bfab3ca14afa2e78e8b59d87e4e2931b57475b313f4dd7e73","size":250758},{"url":"https://allacontactical-bot.allacontactical.workers.dev/product-images/3805bb65b35e23e06694b426.webp","sha256":"94f1decf35d2755e99b1f74244e3e94541d8e05ef4de082d4c5607229f209755","size":372748},{"url":"https://allacontactical-bot.allacontactical.workers.dev/product-images/b61f531e6074a72d649a7470.webp","sha256":"5f4038073e6ed9721a18a29e28583e82073d52e64bbd48be227d4297673d16a2","size":403630},{"url":"https://allacontactical-bot.allacontactical.workers.dev/product-images/9087354f50417d75c75aa998.webp","sha256":"4a73faa93d00ceffe6ee0a07fc85439d0d3a03e4435deb1522fa1f957062bd4d","size":366808},{"url":"https://allacontactical-bot.allacontactical.workers.dev/product-images/a74e8775a37181206d0df1c5.webp","sha256":"02f528f1306b53b5911b2e7c02cb4d5f4036faec7330a6e7182308c6f367f65e","size":307980},{"url":"https://allacontactical-bot.allacontactical.workers.dev/product-images/d13cdb6cf29d1fbd7809a7e3.webp","sha256":"f3714c77319fa0d7ce3deff2138033c87907877962e441b4910d4984375d2f48","size":485556},{"url":"https://allacontactical-bot.allacontactical.workers.dev/product-images/479b41c5e124f8d1431186fa.webp","sha256":"c226987ed53d880d0d77ff4e451fff2c2caa031315d8913b555a288b7e2d41cc","size":467458}]')
+          assert len(manifest)==len({m["url"] for m in manifest})==len({m["sha256"] for m in manifest})==10
+          images=[]
+          for i,m in enumerate(manifest,1):
+              url=m["url"]
+              assert re.fullmatch(r"https://allacontactical-bot[.]allacontactical[.]workers[.]dev/product-images/[0-9a-f]{24}[.]webp",url)
+              data=subprocess.check_output(["curl","-fSs","--max-time","30",url])
+              assert len(data)==m["size"] and hashlib.sha256(data).hexdigest()==m["sha256"]
+              assert data[:4]==b"RIFF" and data[8:12]==b"WEBP"
               images.append(url)
-              manifest.append({"source":source,"key":key,"url":url,"file":f"{i}.webp","source_sha256":digest,"webp_sha256":webp_digest,"width":visual.width,"height":visual.height})
-          assert len(manifest)==len(set(keys))==len(set(images))==10
-          (tmp/"taigan-manifest.json").write_text(json.dumps(manifest),encoding="utf-8")
+              print(f"Verified already uploaded R2 photo {i}/10, exact bytes")
           p=json.loads("{\"id\":\"3262747856\",\"title\":\"Демісезонний мисливський костюм Taigan Stalker Mountain | DEF-TEX 15 000 мм, L\",\"price\":15500,\"currency\":\"UAH\",\"category\":\"Мисливські костюми , Куртки та Жилети\",\"availability\":\"+\",\"availability_status\":\"in_stock\",\"quantity\":\"1\",\"size_stock\":[{\"size\":\"L\",\"quantity\":1}],\"brand\":\"Taigan\",\"description\":\"<p>Коли важлива тиша кожного кроку, а погода змінюється протягом дня, Taigan Stalker Mountain допомагає зосередитися на полюванні. Демісезонний костюм поєднує м’яку безшумну тканину, мембранну конструкцію та анатомічний крій.</p><h3>Переваги та технології</h3><ul><li>Мембрана DEF-TEX — водонепроникність 15 000 мм, паропроникність 12 000 г/м²/24 год.</li><li>Безшумна тканина верху з поліестеру — для тихого пересування.</li><li>Водонепроникні блискавки та регульований капюшон — захист за мінливої погоди.</li><li>14 кишень, зокрема відділення для рації.</li><li>Штани із завищеною спинкою та регульованими підтяжками — зручна посадка.</li><li>Камуфляж Mountain — гірська та пересічена місцевість.</li></ul><h3>Розмір і комплектація</h3><p><strong>L</strong>. Обхват грудей: 126–128 см; обхват талії: 96–102 см. Куртка та штани із завищеною спинкою і підтяжками. Один комплект у наявності.</p><p>Замовляйте в AllaconTactical. Відправлення Новою поштою протягом 24–48 годин.</p><p><strong>Ціна: 15 500 грн.</strong></p>\",\"description_ru\":\"<p>Демисезонный охотничий костюм Taigan Stalker Mountain: бесшумная ткань, мембрана DEF-TEX (15 000 мм, 12 000 г/м²/24 ч), анатомический крой, 14 карманов.</p><p>Комплект: куртка и брюки с завышенной спинкой и регулируемыми подтяжками. Размер L, обхват груди 126–128 см, талии 96–102 см. В наличии один комплект. Цена 15 500 грн.</p>\"}")
-          p["image"]=images[0]; p["images"]=images
+          p["image"]=images[0]
+          p["images"]=images
           (tmp/"taigan-target.json").write_text(json.dumps(p,ensure_ascii=False),encoding="utf-8")
-          (tmp/"taigan-keys.txt").write_text("\n".join(keys)+"\n",encoding="utf-8")
           def q(x): return "'"+x.replace("'","''")+"'"
           sql="INSERT INTO catalog_products (id,product_json,sort_order) SELECT "+q(p["id"])+","+q(json.dumps(p,ensure_ascii=False,separators=(",",":")))+",COALESCE((SELECT MAX(sort_order)+1 FROM catalog_products),0) WHERE NOT EXISTS (SELECT 1 FROM catalog_products WHERE id="+q(p["id"])+" OR (lower(json_extract(product_json,'$.title')) LIKE '%taigan%' AND lower(json_extract(product_json,'$.title')) LIKE '%stalker%'));"
           (tmp/"taigan.sql").write_text(sql,encoding="utf-8")
-          print("Validated ten distinct JPEG originals, lossless WebP pixel identity and deterministic keys; prepared one guarded INSERT.")
-          PY
-      - name: Save ten verified photos through existing authenticated Worker R2 binding
-        env:
-          ACC_CONTENTS_TOKEN: ${{ secrets.ACC_CONTENTS_TOKEN }}
-        run: |
-          set -euo pipefail
-          python3 - <<'PY'
-          import base64,hashlib,json,os,re,urllib.error,urllib.request
-          from pathlib import Path
-          tmp=Path(os.environ["RUNNER_TEMP"])
-          token=os.environ.get("ACC_CONTENTS_TOKEN")
-          if not token: raise SystemExit("Existing ACC_CONTENTS_TOKEN secret is unavailable")
-          base="https://allacontactical-bot.allacontactical.workers.dev"
-          manifest=json.loads((tmp/"taigan-manifest.json").read_text())
-          target=json.loads((tmp/"taigan-target.json").read_text())
-          assert len(manifest)==10 and [m["url"] for m in manifest]==target["images"]
-          assert len({m["key"] for m in manifest})==10 and target["image"]==manifest[0]["url"]
-          class NoRedirect(urllib.request.HTTPRedirectHandler):
-              def redirect_request(self,req,fp,code,msg,headers,newurl):
-                  return None
-          opener=urllib.request.build_opener(NoRedirect)
-          for i,m in enumerate(manifest,1):
-              key=m["key"]
-              assert re.fullmatch(r"taigan-stalker-mountain-3262747856-[0-9]+-[0-9a-f]{24}\.webp",key)
-              assert m["url"]==base+"/product-images/"+key and m["file"]==f"{i}.webp"
-              assert m["source"].startswith("https://images.prom.ua/")
-              assert key==f"taigan-stalker-mountain-3262747856-{i}-{m['source_sha256'][:24]}.webp"
-              original=(tmp/"taigan"/f"{i}.jpg").read_bytes()
-              webp=(tmp/"taigan"/m["file"]).read_bytes()
-              assert hashlib.sha256(original).hexdigest()==m["source_sha256"]
-              assert hashlib.sha256(webp).hexdigest()==m["webp_sha256"]
-              payload=json.dumps({"source":m["source"],"name":key,"webp_base64":base64.b64encode(webp).decode("ascii")}).encode("utf-8")
-              request=urllib.request.Request(base+"/internal/photo-pipeline/upload-webp",data=payload,headers={"Content-Type":"application/json","Authorization":"Bearer "+token},method="POST")
-              try:
-                  with opener.open(request,timeout=60) as response:
-                      assert response.status==201
-                      result=json.loads(response.read(65536))
-              except urllib.error.HTTPError as e:
-                  raise SystemExit(f"Authenticated Worker R2 upload failed for image {i}: HTTP {e.code}; no catalog insert") from None
-              except (urllib.error.URLError,TimeoutError):
-                  raise SystemExit(f"Authenticated Worker R2 upload unavailable for image {i}; no catalog insert") from None
-              assert result.get("ok") is True and result.get("source")==m["source"] and result.get("url")==m["url"]
-              # The endpoint returns reused=true for the exact named source.
-              # An existing object is accepted only after a full byte-for-byte readback.
-              with opener.open(urllib.request.Request(m["url"],method="HEAD"),timeout=30) as response:
-                  assert response.status==200 and response.headers.get_content_type()=="image/webp"
-              with opener.open(m["url"],timeout=30) as response:
-                  assert response.status==200 and response.headers.get_content_type()=="image/webp"
-                  served=response.read(len(webp)+1)
-              assert served==webp and hashlib.sha256(served).hexdigest()==m["webp_sha256"]
-              print(f"Verified image {i}/10: HTTP 200, exact local WebP bytes, reused={result.get('reused') is True}")
-          print("Verified all ten R2 images through Worker binding; no Cloudflare R2 REST permission change.")
+          print("All ten owner-uploaded photos verified; prepared single guarded INSERT.")
           PY
       - name: Insert exactly one owner-confirmed row (never update duplicates)
         env:
