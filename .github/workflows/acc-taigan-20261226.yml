@@ -35,7 +35,7 @@ jobs:
           PY
           npx --yes wrangler@4.160.0 d1 execute acc-catalog-db --remote --config wrangler.jsonc --json --command "SELECT COUNT(*) AS matches FROM catalog_products WHERE id='3262747856' OR (lower(json_extract(product_json,'$.title')) LIKE '%taigan%' AND lower(json_extract(product_json,'$.title')) LIKE '%stalker%')" > "$RUNNER_TEMP/duplicates.json"
           jq -e '.[0].results[0].matches == 0' "$RUNNER_TEMP/duplicates.json"
-      - name: Retrieve and validate the ten original seller photos
+      - name: Retrieve and losslessly encode the ten original seller photos
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/taigan"
@@ -48,9 +48,10 @@ jobs:
           python3 - <<'PY'
           import hashlib,json,os
           from pathlib import Path
-          from PIL import Image
+          from PIL import Image,ImageOps
           tmp=Path(os.environ["RUNNER_TEMP"])
-          images=[]; keys=[]; hashes=set()
+          source_ids=(7860399119,7860399120,7860399121,7860399123,7860399122,7860399126,7860399125,7860399132,7860399131,7860399128)
+          images=[]; keys=[]; hashes=set(); webp_hashes=set(); manifest=[]
           for i in range(1,11):
               path=tmp/"taigan"/f"{i}.jpg"
               data=path.read_bytes()
@@ -61,9 +62,32 @@ jobs:
               digest=hashlib.sha256(data).hexdigest()
               assert digest not in hashes
               hashes.add(digest)
-              key=f"taigan-stalker-mountain-3262747856-{i}-{digest[:16]}.jpg"
+              # The original JPEG remains untouched. Normalize EXIF orientation while
+              # retaining decoded display pixels; no resize, crop, or retouch.
+              converted=tmp/"taigan"/f"{i}.webp"
+              with Image.open(path) as original:
+                  visual=ImageOps.exif_transpose(original).convert("RGB")
+                  icc=original.info.get("icc_profile")
+                  opts={"icc_profile":icc} if icc else {}
+                  visual.save(converted,format="WEBP",lossless=True,quality=100,method=6,**opts)
+              webp=converted.read_bytes()
+              assert 12 <= len(webp) <= 8*1024*1024
+              assert webp[:4]==b"RIFF" and webp[8:12]==b"WEBP"
+              with Image.open(converted) as result:
+                  assert result.format=="WEBP"
+                  assert result.size==visual.size and result.convert("RGB").tobytes()==visual.tobytes()
+                  if icc: assert result.info.get("icc_profile")==icc
+              webp_digest=hashlib.sha256(webp).hexdigest()
+              assert webp_digest not in webp_hashes
+              webp_hashes.add(webp_digest)
+              key=f"taigan-stalker-mountain-3262747856-{i}-{digest[:24]}.webp"
+              source=f"https://images.prom.ua/{source_ids[i-1]}_w640_h640_demisezonnyj-ohotnichij-kostyum.jpg"
+              url="https://allacontactical-bot.allacontactical.workers.dev/product-images/"+key
               keys.append(key)
-              images.append("https://allacontactical-bot.allacontactical.workers.dev/product-images/"+key)
+              images.append(url)
+              manifest.append({"source":source,"key":key,"url":url,"file":f"{i}.webp","source_sha256":digest,"webp_sha256":webp_digest,"width":visual.width,"height":visual.height})
+          assert len(manifest)==len(set(keys))==len(set(images))==10
+          (tmp/"taigan-manifest.json").write_text(json.dumps(manifest),encoding="utf-8")
           p=json.loads("{\"id\":\"3262747856\",\"title\":\"Демісезонний мисливський костюм Taigan Stalker Mountain | DEF-TEX 15 000 мм, L\",\"price\":15500,\"currency\":\"UAH\",\"category\":\"Мисливські костюми , Куртки та Жилети\",\"availability\":\"+\",\"availability_status\":\"in_stock\",\"quantity\":\"1\",\"size_stock\":[{\"size\":\"L\",\"quantity\":1}],\"brand\":\"Taigan\",\"description\":\"<p>Коли важлива тиша кожного кроку, а погода змінюється протягом дня, Taigan Stalker Mountain допомагає зосередитися на полюванні. Демісезонний костюм поєднує м’яку безшумну тканину, мембранну конструкцію та анатомічний крій.</p><h3>Переваги та технології</h3><ul><li>Мембрана DEF-TEX — водонепроникність 15 000 мм, паропроникність 12 000 г/м²/24 год.</li><li>Безшумна тканина верху з поліестеру — для тихого пересування.</li><li>Водонепроникні блискавки та регульований капюшон — захист за мінливої погоди.</li><li>14 кишень, зокрема відділення для рації.</li><li>Штани із завищеною спинкою та регульованими підтяжками — зручна посадка.</li><li>Камуфляж Mountain — гірська та пересічена місцевість.</li></ul><h3>Розмір і комплектація</h3><p><strong>L</strong>. Обхват грудей: 126–128 см; обхват талії: 96–102 см. Куртка та штани із завищеною спинкою і підтяжками. Один комплект у наявності.</p><p>Замовляйте в AllaconTactical. Відправлення Новою поштою протягом 24–48 годин.</p><p><strong>Ціна: 15 500 грн.</strong></p>\",\"description_ru\":\"<p>Демисезонный охотничий костюм Taigan Stalker Mountain: бесшумная ткань, мембрана DEF-TEX (15 000 мм, 12 000 г/м²/24 ч), анатомический крой, 14 карманов.</p><p>Комплект: куртка и брюки с завышенной спинкой и регулируемыми подтяжками. Размер L, обхват груди 126–128 см, талии 96–102 см. В наличии один комплект. Цена 15 500 грн.</p>\"}")
           p["image"]=images[0]; p["images"]=images
           (tmp/"taigan-target.json").write_text(json.dumps(p,ensure_ascii=False),encoding="utf-8")
@@ -71,32 +95,60 @@ jobs:
           def q(x): return "'"+x.replace("'","''")+"'"
           sql="INSERT INTO catalog_products (id,product_json,sort_order) SELECT "+q(p["id"])+","+q(json.dumps(p,ensure_ascii=False,separators=(",",":")))+",COALESCE((SELECT MAX(sort_order)+1 FROM catalog_products),0) WHERE NOT EXISTS (SELECT 1 FROM catalog_products WHERE id="+q(p["id"])+" OR (lower(json_extract(product_json,'$.title')) LIKE '%taigan%' AND lower(json_extract(product_json,'$.title')) LIKE '%stalker%'));"
           (tmp/"taigan.sql").write_text(sql,encoding="utf-8")
-          print("Validated ten distinct original JPEG photos; prepared one guarded INSERT.")
+          print("Validated ten distinct JPEG originals, lossless WebP pixel identity and deterministic keys; prepared one guarded INSERT.")
           PY
-      - name: Copy verified original photos to ACC R2 and confirm bytes
+      - name: Save ten verified photos through existing authenticated Worker R2 binding
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID || secrets.CLOUDFLARE_ACCOUNT_ID }}
+          ACC_CONTENTS_TOKEN: ${{ secrets.ACC_CONTENTS_TOKEN }}
         run: |
           set -euo pipefail
-          i=0
-          while IFS= read -r key; do
-            i=$((i+1))
-            [[ "$key" =~ ^taigan-stalker-mountain-3262747856-[0-9]+-[0-9a-f]{16}\.jpg$ ]]
-            url="https://allacontactical-bot.allacontactical.workers.dev/product-images/$key"
-            file="$RUNNER_TEMP/taigan/$i.jpg"
-            http=$(curl -sS --max-time 25 -w '%{http_code}' -o "$RUNNER_TEMP/current.jpg" "$url")
-            if [ "$http" = 404 ]; then
-              npx --yes wrangler@4.160.0 r2 object put "acc-product-images/$key" --remote --config wrangler.jsonc --file "$file" --content-type image/jpeg
-            elif [ "$http" = 200 ]; then
-              cmp "$file" "$RUNNER_TEMP/current.jpg"
-            else
-              echo "Unexpected media response: $http"; exit 1
-            fi
-            curl -fsS --max-time 30 "$url" -o "$RUNNER_TEMP/current.jpg"
-            cmp "$file" "$RUNNER_TEMP/current.jpg"
-          done < "$RUNNER_TEMP/taigan-keys.txt"
-          test "$i" -eq 10
+          python3 - <<'PY'
+          import base64,hashlib,json,os,re,urllib.error,urllib.request
+          from pathlib import Path
+          tmp=Path(os.environ["RUNNER_TEMP"])
+          token=os.environ.get("ACC_CONTENTS_TOKEN")
+          if not token: raise SystemExit("Existing ACC_CONTENTS_TOKEN secret is unavailable")
+          base="https://allacontactical-bot.allacontactical.workers.dev"
+          manifest=json.loads((tmp/"taigan-manifest.json").read_text())
+          target=json.loads((tmp/"taigan-target.json").read_text())
+          assert len(manifest)==10 and [m["url"] for m in manifest]==target["images"]
+          assert len({m["key"] for m in manifest})==10 and target["image"]==manifest[0]["url"]
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,req,fp,code,msg,headers,newurl):
+                  return None
+          opener=urllib.request.build_opener(NoRedirect)
+          for i,m in enumerate(manifest,1):
+              key=m["key"]
+              assert re.fullmatch(r"taigan-stalker-mountain-3262747856-[0-9]+-[0-9a-f]{24}\.webp",key)
+              assert m["url"]==base+"/product-images/"+key and m["file"]==f"{i}.webp"
+              assert m["source"].startswith("https://images.prom.ua/")
+              assert key==f"taigan-stalker-mountain-3262747856-{i}-{m['source_sha256'][:24]}.webp"
+              original=(tmp/"taigan"/f"{i}.jpg").read_bytes()
+              webp=(tmp/"taigan"/m["file"]).read_bytes()
+              assert hashlib.sha256(original).hexdigest()==m["source_sha256"]
+              assert hashlib.sha256(webp).hexdigest()==m["webp_sha256"]
+              payload=json.dumps({"source":m["source"],"name":key,"webp_base64":base64.b64encode(webp).decode("ascii")}).encode("utf-8")
+              request=urllib.request.Request(base+"/internal/photo-pipeline/upload-webp",data=payload,headers={"Content-Type":"application/json","Authorization":"Bearer "+token},method="POST")
+              try:
+                  with opener.open(request,timeout=60) as response:
+                      assert response.status==201
+                      result=json.loads(response.read(65536))
+              except urllib.error.HTTPError as e:
+                  raise SystemExit(f"Authenticated Worker R2 upload failed for image {i}: HTTP {e.code}; no catalog insert") from None
+              except (urllib.error.URLError,TimeoutError):
+                  raise SystemExit(f"Authenticated Worker R2 upload unavailable for image {i}; no catalog insert") from None
+              assert result.get("ok") is True and result.get("source")==m["source"] and result.get("url")==m["url"]
+              # The endpoint returns reused=true for the exact named source.
+              # An existing object is accepted only after a full byte-for-byte readback.
+              with opener.open(urllib.request.Request(m["url"],method="HEAD"),timeout=30) as response:
+                  assert response.status==200 and response.headers.get_content_type()=="image/webp"
+              with opener.open(m["url"],timeout=30) as response:
+                  assert response.status==200 and response.headers.get_content_type()=="image/webp"
+                  served=response.read(len(webp)+1)
+              assert served==webp and hashlib.sha256(served).hexdigest()==m["webp_sha256"]
+              print(f"Verified image {i}/10: HTTP 200, exact local WebP bytes, reused={result.get('reused') is True}")
+          print("Verified all ten R2 images through Worker binding; no Cloudflare R2 REST permission change.")
+          PY
       - name: Insert exactly one owner-confirmed row (never update duplicates)
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -108,6 +160,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsS --max-time 30 https://allacontactical-bot.allacontactical.workers.dev/catalog/products -o "$RUNNER_TEMP/live-after.json"
+          curl -fsS --max-time 30 'https://allacontactical-bot.allacontactical.workers.dev/catalog/size-stock?ids=3262747856' -o "$RUNNER_TEMP/size-after.json"
           python3 - <<'PY'
           import json,os
           from pathlib import Path
@@ -124,7 +177,9 @@ jobs:
           assert all(actual.get(k)==v for k,v in target.items())
           assert len(actual["images"])==10 and actual["size_stock"]==[{"size":"L","quantity":1}]
           assert not actual.get("hidden") and actual.get("visible",True)
+          size=json.loads((t/"size-after.json").read_text())
+          assert size.get("stock",{}).get(target["id"])==[{"size":"L","quantity":1}], "Actual available size-stock differs; do not submit for indexing until reviewed"
           unchanged=all(after.get(k)==v for k,v in before.items())
-          print("Verified:",target["id"],target["title"],target["price"],target["availability_status"],"10 ACC-hosted photos")
+          print("Verified:",target["id"],target["title"],target["price"],target["availability_status"],"size L available quantity 1; 10 ACC-hosted photos")
           print("Other public rows unchanged since precheck:",unchanged)
           PY
