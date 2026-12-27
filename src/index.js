@@ -2,6 +2,8 @@ import { productPage } from "./product-page.mjs";
 import { articleFor, catalogInsert, catalogUpdate, isCatalogImage, listCatalog, loadCatalog, readCatalogCard, withoutCatalogRevision } from "./catalog.mjs";
 import { parseSizeStock } from "../checkout-rules.mjs";
 import { createGuestOrder, adminGuestOrders, catalogSizeStock, remainingStock } from "./guest-orders.mjs";
+import { merchantFeedResponse } from "./merchant-feed.mjs";
+import reviewedOffers from "./merchant-offers.mjs";
 
 const SITE_ORIGINS = new Set([
   "https://allacontactical.com.ua",
@@ -965,6 +967,10 @@ export default {
     if (["GET","HEAD"].includes(request.method) && url.pathname.startsWith("/product/")) {
       try { return await productPage(request,env,url.pathname.slice("/product/".length)); }
       catch { return new Response("Каталог тимчасово недоступний",{status:503}); }
+    }
+    // Read-only, verified assortment; checkout and catalog writes are unchanged.
+    if (url.pathname === "/catalog/merchant.xml") {
+      return merchantFeedResponse(request, env, { listCatalog, remainingStock, reviewedOffers, enabled: true });
     }
     if (url.pathname === "/catalog/products" && request.method === "GET") {
       try {
