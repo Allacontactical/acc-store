@@ -1,0 +1,39 @@
+name: ACC homepage critical path tests
+
+on:
+  pull_request:
+    branches: [production-pages-stable]
+    paths:
+      - "index.html"
+      - "tests/homepage-critical-path.*"
+      - ".github/workflows/test-homepage-critical-path.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  homepage-local:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Static regression tests
+        run: node --test tests/homepage-critical-path.test.mjs
+      - name: Install isolated browser test dependency
+        run: |
+          npm install --prefix "$RUNNER_TEMP/acc-browser" --no-audit --no-fund playwright@1.62.1
+          "$RUNNER_TEMP/acc-browser/node_modules/.bin/playwright" install --with-deps chromium
+      - name: Prepare unchanged base snapshot
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: git worktree add --detach "$RUNNER_TEMP/acc-base" "$BASE_SHA"
+      - name: Local browser A/B and storefront regression (synthetic inventory, no orders)
+        env:
+          NODE_PATH: ${{ runner.temp }}/acc-browser/node_modules
+          ACC_BASELINE_ROOT: ${{ runner.temp }}/acc-base
+        run: node tests/homepage-critical-path.browser.cjs
