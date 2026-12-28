@@ -4,7 +4,7 @@ on:
     paths: ['.github/workflows/acc-drake-20261228.yml', 'catalog-release/drake-always-in-season/**']
   push:
     branches: [main]
-    paths: ['.github/workflows/acc-drake-20261228.yml']
+    paths: ['.github/workflows/acc-drake-20261228.yml', 'catalog-release/drake-always-in-season/product.json', 'catalog-release/drake-always-in-season/publish.py']
 permissions:
   contents: read
 concurrency:

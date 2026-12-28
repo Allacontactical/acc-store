@@ -16,7 +16,7 @@ def photos():
         data=f.read_bytes()
         assert len(data)>0 and data[:4]==b"RIFF" and data[8:12]==b"WEBP"
         assert hashlib.sha256(data).hexdigest()==h
-        assert PRODUCT["images"][i-1]==BASE+"/product-images/"+h[:24]+".webp"
+        assert PRODUCT["images"][i-1]=="https://raw.githubusercontent.com/Allacontactical/acc-store/71274a82d91dada59ecaeb8c86ba1a1323725445/catalog-release/drake-always-in-season/"+f"drake-{i}.webp"
         yield f,h
 def test():
     assert PRODUCT["price"]==1780 and PRODUCT["quantity"]=="6" and PRODUCT["size_stock"]==[{"size":"XL","quantity":4},{"size":"XXL","quantity":2}]
@@ -49,16 +49,9 @@ def publish():
     assert len(before)>100 and not any(matches(p) for p in before)
     result=json.loads(wrangler("d1","execute","acc-catalog-db","--remote","--config","wrangler.jsonc","--json","--command","SELECT COUNT(*) AS matches FROM catalog_products WHERE "+PRED))
     assert result[0]["results"][0]["matches"]==0
-    for f,h in photos():
-        key=h[:24]+".webp"
-        url=BASE+"/product-images/"+key
-        dest=tmp/key
-        status=get(url,dest)
-        if status=="404":
-            wrangler("r2","object","put","acc-product-images/"+key,"--remote","--config","wrangler.jsonc","--file",str(f),"--content-type","image/webp","--cache-control","public, max-age=31536000, immutable")
-        else:
-            assert status=="200" and hashlib.sha256(dest.read_bytes()).hexdigest()==h
-        assert get(url,dest)=="200" and hashlib.sha256(dest.read_bytes()).hexdigest()==h
+    for i,(f,h) in enumerate(photos(),1):
+        dest=tmp/f"drake-{i}.webp"
+        assert get(PRODUCT["images"][i-1],dest)=="200" and hashlib.sha256(dest.read_bytes()).hexdigest()==h
     patch=tmp/"drake.sql";patch.write_text(sql())
     wrangler("d1","execute","acc-catalog-db","--remote","--config","wrangler.jsonc","--yes","--file",str(patch))
     after=live(tmp,"drake-after.json",BASE+"/catalog/products")
@@ -67,6 +60,6 @@ def publish():
     assert all(q==next((a for a in after if str(a["id"])==str(q["id"])),None) for q in before)
     size=live(tmp,"drake-size.json",BASE+"/catalog/size-stock?ids="+ID)
     assert size.get("stock",{}).get(ID)==PRODUCT["size_stock"]
-    print("PASS: published exactly one Drake product, six units, four verified R2 photos; all prior public rows unchanged")
+    print("PASS: published exactly one Drake product, six units, four verified HTTPS photos; all prior public rows unchanged")
 if __name__=="__main__":
     (publish if sys.argv[1:]==["publish"] else test)()
