@@ -1,7 +1,9 @@
 /**
- * Read-only Merchant XML. Only individually verified storefront offers.
+ * Read-only Merchant XML. Reviewed offers plus eligible structured D1 rows.
  * Feed is derived on GET from D1, not a persisted catalog/static spreadsheet.
  */
+import {additionalOffers} from './merchant-additional.mjs';
+import {merchantTsv} from './merchant-tsv.mjs';
 const STORE = 'https://allacontactical.com.ua';
 const PHOTO_HOST = 'allacontactical-bot.allacontactical.workers.dev';
 const CATEGORIES = new Set([
@@ -189,7 +191,7 @@ function remainingFor(p,offer,remaining) {
 }
 export function buildMerchantFeed(catalog,remaining,approved) {
   if (!Array.isArray(catalog)||!catalog.length||!Array.isArray(approved)) throw new Error('Catalog unavailable');
-  const byId=new Map(), ids=new Set(), issues=Object.create(null), rows=[];
+  const byId=new Map(), ids=new Set(), issues=Object.create(null), rows=[], records=[];
   const note=reason=>issues[reason]=(issues[reason]||0)+1;
   for(const p of catalog) {
     const id=String(p.id);
@@ -197,7 +199,8 @@ export function buildMerchantFeed(catalog,remaining,approved) {
     if(byId.has(id)) throw new Error('Duplicate D1 product ID');
     byId.set(id,p);
   }
-  const approvedProductIds = new Set(approved.map(o=>o.productId));
+  const extra=additionalOffers(catalog,remaining,approved);
+  const approvedProductIds = new Set([...approved.map(o=>o.productId),...extra.map(o=>o.id)]);
   for(const [id,p] of byId) {
     if(!approvedProductIds.has(id) && !p.hidden && p.visible!==false && p.availability_status==='in_stock' &&
        (Array.isArray(p.size_stock) ? p.size_stock.some(v=>positive(v.quantity)) : positive(p.quantity))) note('unreviewed_positive_raw_product');
@@ -222,12 +225,17 @@ export function buildMerchantFeed(catalog,remaining,approved) {
     for(const [key,value] of [['gtin',o.gtin],['mpn',o.mpn],['identifier_exists',o.identifierExists],['is_bundle',o.isBundle]]) if(value!==undefined) attributes[key]=value;
     // Identifier and bundle attributes require separate verified evidence.
     const shipping=o.shippingUAFree===true ? '<g:shipping>'+tag('g:country','UA')+tag('g:price','0.00 UAH')+'</g:shipping>' : '';
+    records.push(shipping ? {...attributes,shipping:'UA:::0.00 UAH'} : attributes);
     rows.push('<item>'+Object.entries(attributes).map(([k,v])=>tag('g:'+k,v)).join('')+shipping+'</item>');
+  }
+  for (const attrs of extra) {
+    records.push(attrs);
+    rows.push('<item>'+Object.entries(attrs).map(([k,v])=>tag('g:'+k,v)).join('')+'</item>');
   }
   const xml='<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0" xmlns:g="http://base.google.com/ns/1.0"><channel>'+
     tag('title','AllaconTactical')+tag('link',STORE)+tag('description','Одяг у наявності')+
     rows.join('\n')+'</channel></rss>';
-  return {xml,offerCount:rows.length,issues};
+  return {xml,records,offerCount:rows.length,issues};
 }
 export async function merchantFeedResponse(request,env,{listCatalog,remainingStock,reviewedOffers,enabled=false}) {
   if (!enabled && env.MERCHANT_FEED_ENABLED!=='true') return new Response('Not found',{status:404});
@@ -236,8 +244,7 @@ export async function merchantFeedResponse(request,env,{listCatalog,remainingSto
     if(!Array.isArray(reviewedOffers)||!reviewedOffers.length ||
        reviewedOffers.some(o=>o.reviewSource!=='live-d1')) throw Error('Live D1 metadata review required');
     const catalog=await listCatalog(env.DB);
-    const approvedIds=new Set(reviewedOffers.map(o=>o.productId));
-    const remaining=await remainingStock(env.DB,catalog.filter(p=>approvedIds.has(String(p.id)) && !p.hidden && p.visible!==false));
+    const remaining=await remainingStock(env.DB,catalog.filter(p=>!p.hidden && p.visible!==false && p.availability_status==='in_stock'));
     const byId=new Map(catalog.map(p=>[String(p.id),p]));
     const checked=await Promise.all(reviewedOffers.map(async o=>{
       const p=byId.get(o.productId);
@@ -249,8 +256,14 @@ export async function merchantFeedResponse(request,env,{listCatalog,remainingSto
       if(!/^[a-f0-9]{64}$/.test(o.snapshotSha256) || digest!==o.snapshotSha256) throw Error('Product metadata changed');
       return {...o,sourceSnapshot};
     }));
-    const {xml,offerCount,issues}=buildMerchantFeed(catalog,remaining,checked);
+    const {xml,records,offerCount,issues}=buildMerchantFeed(catalog,remaining,checked);
     if(!offerCount || issues.needs_review || issues.invalid_price_or_landing) throw Error('Feed requires verification');
+    if (new URL(request.url).searchParams.get('format')==='tsv') {
+      const body=merchantTsv(records);
+      return new Response(request.method==='HEAD'?null:body,{
+        headers:{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}
+      });
+    }
     return new Response(request.method==='HEAD'?null:xml,{
       headers:{'Content-Type':'application/rss+xml; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff'}
     });
@@ -259,3 +272,4 @@ export async function merchantFeedResponse(request,env,{listCatalog,remainingSto
     return new Response('Feed temporarily unavailable',{status:503,headers:{'Cache-Control':'no-store','Retry-After':'300'}});
   }
 }
+
