@@ -1,5 +1,5 @@
 // Same column names and order as the existing Ukrainian file source.
-const columns = 'id title description link image_link availability price brand condition size color gender age_group gtin mpn identifier_exists shipping'.split(' ');
+const columns = 'id title description link image_link availability price brand condition size color gender age_group gtin mpn identifier_exists shipping included_destination'.split(' ');
 export function merchantTsv(records) {
   if (!Array.isArray(records) || !records.length) throw Error('Empty source');
   const keys=[...columns];
